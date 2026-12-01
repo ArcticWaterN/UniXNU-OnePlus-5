@@ -152,6 +152,14 @@ jobs:
           args=()
           if [ -n "$IPSW_URL" ]; then args+=(--ipsw "$IPSW_URL"); fi
 
+          # Weak fallbacks for the optional legacy display kit referenced by
+          # NativeUfsProbe.  A real display archive would override them.
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          mkdir -p build
+          xcrun clang -target arm64-apple-ios17.0 -isysroot "$sdk" -c LegacyDisplayStub.c -o build/legacy-display-stub.o
+          xcrun ar rcs build/libLegacyDisplayStub.a build/legacy-display-stub.o
+          export XNU_EXTRA_LD_ARCHIVES="$PWD/build/libLegacyDisplayStub.a"
+
           prefix="$(brew --prefix llvm)"
           test -x "$prefix/bin/llvm-objcopy"
           sed -i '' "s|/opt/local|$prefix|g" device/scripts/build-sheng-pmgr.py
