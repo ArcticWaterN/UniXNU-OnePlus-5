@@ -114,6 +114,16 @@ def patch_warm(path, panic_hook):
     path.write_text(text)
 
 
+def patch_root_layout(path):
+    text = path.read_text()
+    needle = 'static const char wanted[] = "userdata_ios";'
+    if needle in text:
+        text = text.replace(needle, 'static const char wanted[] = "userdata";')
+        path.write_text(text)
+    elif 'static const char wanted[] = "userdata";' not in text:
+        raise SystemExit(f"{path}: partition-name anchor missing")
+
+
 def patch_prelink(path):
     text = path.read_text()
     anchor = "    starts = [item[0] for item in owned]"
@@ -157,6 +167,11 @@ for base in (root / "kits/VerifiedRoot", tree / "kits/VerifiedRoot", device / "k
 for warm in (device / "scripts/NativeUfsWarm.cpp", tree / "scripts/NativeUfsWarm.cpp"):
     if warm.is_file():
         patch_warm(warm, PANIC_HOOK)
+
+for base in (root / "drivers/NativeUfs", tree / "drivers/NativeUfs", device / "drivers/NativeUfs"):
+    layout = base / "RootLayout.h"
+    if layout.is_file():
+        patch_root_layout(layout)
 
 for base in (device, tree):
     prelink = base / "kits/NativePrelink/native_prelink.py"
