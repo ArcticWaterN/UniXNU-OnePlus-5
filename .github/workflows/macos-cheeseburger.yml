@@ -168,8 +168,8 @@ jobs:
           # dyld cache carrier enabled.
           # Temporary bypass: the sealed SystemOS mount is the remaining blocker.
           XNU_OWNER_CACHE_MOUNT: 0
-          XNU_OWNER_CACHE_STARTUP: 1
-          XNU_OWNER_CACHE_CARRIER: 1
+          XNU_OWNER_CACHE_STARTUP: 0
+          XNU_OWNER_CACHE_CARRIER: 0
           XNU_NATIVE_CS_HASH_CACHE: 1
           XNU_OWNER_UNION_SYSTEMOS: 0
           XNU_OWNER_PREBOOT_LAYOUT: ${{ inputs.preboot_layout && '1' || '0' }}
