@@ -83,7 +83,12 @@ jobs:
 
       - name: Install host tools
         run: |
-          brew install cmake ninja unifdef llvm lld mtools dtc
+          for attempt in 1 2 3; do
+            brew install cmake ninja unifdef llvm lld mtools dtc && break
+            echo "brew install failed (attempt $attempt); retrying..." >&2
+            sleep 20
+          done
+          brew list cmake ninja unifdef llvm lld mtools dtc >/dev/null
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
@@ -165,6 +170,10 @@ jobs:
       - name: Debug XNU patch source
         if: always()
         run: |
+          if [ ! -d out/cheeseburger/tree ]; then
+            echo "out/cheeseburger/tree missing; Build kernel did not reach tree assembly"
+            exit 0
+          fi
           find out/cheeseburger/tree -path '*xnu-work/bsd/kern/kern_exec.c' -print
           p=$(find out/cheeseburger/tree -path '*xnu-work/bsd/kern/kern_exec.c' -print -quit)
           if [ -n "$p" ]; then
