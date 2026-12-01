@@ -6,6 +6,7 @@ argument.  The prelink kit needs to lift the rebased kext set once the signed
 owner manifests enlarge the kernel __DATA_CONST segment; without the lift the
 emitted candidate collides with a native segment.
 """
+import re
 from pathlib import Path
 
 newline = "\n"
@@ -23,6 +24,9 @@ def patch_board(board):
         text = text.replace(
             '  "sheng-pmgr=2",',
             '  "sheng-pmgr=2",' + newline + '  "native-ufs-root=1",')
+    # The linked kernel now carries the signed owner manifests, so the ESP
+    # payload image must grow past the hard-coded 76 MiB.
+    text = re.sub(r'(?m)^size_mib = \d+$', 'size_mib = 192', text, count=1)
     board.write_text(text)
 
 
