@@ -119,9 +119,81 @@ def patch_root_layout(path):
     needle = 'static const char wanted[] = "userdata_ios";'
     if needle in text:
         text = text.replace(needle, 'static const char wanted[] = "userdata";')
-        path.write_text(text)
     elif 'static const char wanted[] = "userdata";' not in text:
         raise SystemExit(f"{path}: partition-name anchor missing")
+
+    if "uint32_t blockSize;" not in text:
+        anchor = "  uint8_t sha256[32];\n};"
+        if anchor not in text:
+            raise SystemExit(f"{path}: window struct anchor missing")
+        text = text.replace(anchor, "  uint8_t sha256[32];\n  uint32_t blockSize;\n};")
+        text = text.replace(
+            "if (le32 (entry + 48) != 512 || le32 (entry + 52) != 1) {",
+            "if ((le32 (entry + 48) != 512 && le32 (entry + 48) != 4096) || le32 (entry + 52) != 1) {")
+        text = text.replace(
+            "memcpy (layout->window[index].sha256, entry + 56, 32);",
+            "memcpy (layout->window[index].sha256, entry + 56, 32);\n          layout->window[index].blockSize = le32 (entry + 48);")
+    elif "blockSize = le32" not in text:
+        raise SystemExit(f"{path}: partial block-size patch")
+    path.write_text(text)
+
+
+def patch_window_read(path):
+    text = path.read_text()
+    if "uint32_t sector" in text:
+        return
+    anchor = ("static UfsWindowResult ufsReadWindow (Ops &ops, uint64_t absolute, uint64_t bytes,\n"
+              "                                     uint64_t block, uint64_t count, uint8_t *bounce)")
+    if anchor not in text:
+        raise SystemExit(f"{path}: read-window anchor missing")
+    text = text.replace(
+        anchor,
+        "static UfsWindowResult ufsReadWindow (Ops &ops, uint64_t absolute, uint64_t bytes,\n"
+        "                                     uint64_t block, uint64_t count, uint32_t sector, uint8_t *bounce)")
+    old_guard = ("  if (!bounce || !ufsWindowGeometry (absolute, bytes) || !count || block >= bytes / 512 || count > bytes / 512 - block)\n"
+                 "    return { kIOReturnBadArgument, 0 };")
+    new_guard = ("  if (!bounce || !sector || !ufsWindowGeometry (absolute, bytes) || !count ||\n"
+                 "      block >= bytes / sector || count > bytes / sector - block)\n"
+                 "    return { kIOReturnBadArgument, 0 };")
+    if old_guard not in text:
+        raise SystemExit(f"{path}: guard anchor missing")
+    text = text.replace(old_guard, new_guard)
+    old_start = "  uint64_t start = absolute + block * 512, remaining = count * 512;"
+    if old_start not in text:
+        raise SystemExit(f"{path}: start anchor missing")
+    text = text.replace(old_start, "  uint64_t start = absolute + block * sector, remaining = count * sector;")
+    path.write_text(text)
+
+
+def patch_block_sector(path):
+    text = path.read_text()
+    if "uint32_t sector = 512;" in text:
+        return
+    replacements = [
+        ("  uint64_t bytes = 0;\n", "  uint64_t bytes = 0;\n  uint32_t sector = 512;\n"),
+        ("bool configure (const char *name, uint64_t absoluteOffset, uint64_t size, const uint8_t digest[32]);",
+         "bool configure (const char *name, uint64_t absoluteOffset, uint64_t size, const uint8_t digest[32], uint32_t blockSize = 512);"),
+        ("IOReturn reportBlockSize (UInt64 *value) override { *value = 512; return kIOReturnSuccess; }",
+         "IOReturn reportBlockSize (UInt64 *value) override { *value = sector; return kIOReturnSuccess; }"),
+        ("*value = bytes / 512 - 1;", "*value = bytes / sector - 1;"),
+        ("block >= bytes / 512 ||", "block >= bytes / sector ||"),
+        ("count > bytes / 512 - block", "count > bytes / sector - block"),
+        ("buffer->getLength () < count * 512", "buffer->getLength () < count * sector"),
+        ("ufsReadWindow (operations, absolute, bytes, block, count, bounce)",
+         "ufsReadWindow (operations, absolute, bytes, block, count, sector, bounce)"),
+        ("bool NativeUfsBlock::configure (const char *name, uint64_t absoluteOffset, uint64_t size, const uint8_t digest[32])",
+         "bool NativeUfsBlock::configure (const char *name, uint64_t absoluteOffset, uint64_t size, const uint8_t digest[32], uint32_t blockSize)"),
+        ("  bytes = size;\n  windowLock = IOLockAlloc ();",
+         "  bytes = size;\n  sector = blockSize ? blockSize : 512;\n  windowLock = IOLockAlloc ();"),
+        ("!device->configure (layout->window[index].name, absolute, layout->window[index].size,layout->window[index].sha256)",
+         "!device->configure (layout->window[index].name, absolute, layout->window[index].size, layout->window[index].sha256, layout->window[index].blockSize)"),
+    ]
+    for old, new in replacements:
+        if old not in text:
+            raise SystemExit(f"{path}: sector anchor missing: {old[:60]}")
+        text = text.replace(old, new)
+    path.write_text(text)
+
 
 
 def patch_prelink(path):
@@ -167,11 +239,15 @@ for base in (root / "kits/VerifiedRoot", tree / "kits/VerifiedRoot", device / "k
 for warm in (device / "scripts/NativeUfsWarm.cpp", tree / "scripts/NativeUfsWarm.cpp"):
     if warm.is_file():
         patch_warm(warm, PANIC_HOOK)
+        patch_block_sector(warm)
 
 for base in (root / "drivers/NativeUfs", tree / "drivers/NativeUfs", device / "drivers/NativeUfs"):
     layout = base / "RootLayout.h"
     if layout.is_file():
         patch_root_layout(layout)
+    window = base / "RootWindowRead.h"
+    if window.is_file():
+        patch_window_read(window)
 
 for base in (device, tree):
     prelink = base / "kits/NativePrelink/native_prelink.py"
