@@ -58,6 +58,8 @@ jobs:
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - uses: actions/checkout@v4
         with:
@@ -124,7 +126,7 @@ jobs:
       - name: Build kernel
         env:
           IPSW_URL: ${{ inputs.ipsw_url }}
-          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+          #DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
           # Temporary B5 bring-up: SystemOS at /private/preboot with the owner
           # dyld cache carrier enabled.
           XNU_OWNER_CACHE_MOUNT: 1
