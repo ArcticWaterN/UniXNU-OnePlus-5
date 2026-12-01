@@ -1,0 +1,29 @@
+/* Weak fallbacks for the optional legacy display kit.
+ * NativeUfsProbe references these symbols; the B3 build does not link the
+ * display archive yet.  A real archive linked later provides strong
+ * definitions and wins over these weak ones.
+ */
+#include <stdint.h>
+
+#define WEAK __attribute__((weak))
+
+WEAK int native_legacy_test_pattern(void) { return 0; }
+WEAK void native_legacy_panic_paint(uint32_t color) { (void)color; }
+WEAK void native_legacy_progress(unsigned step, unsigned total) { (void)step; (void)total; }
+WEAK void native_legacy_heartbeat_cell(void) {}
+WEAK void native_legacy_slot_cell(void) {}
+WEAK void native_legacy_usb_cell(void) {}
+WEAK unsigned native_legacy_clients_dump(char *out, unsigned cap) { (void)out; (void)cap; return 0; }
+WEAK unsigned native_legacy_client_stats(uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d,
+                                         uint32_t *e, uint32_t *f, uint32_t *g, uint32_t *h) {
+  (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h; return 0;
+}
+WEAK int sheng_gpucc_next(unsigned *index, uint32_t *value) { (void)index; (void)value; return 0; }
+WEAK int sheng_gpu_power_step(void) { return 0; }
+
+WEAK volatile uint32_t native_legacy_client_calls;
+WEAK volatile uint32_t native_legacy_transfer_calls;
+WEAK volatile uint32_t native_legacy_frame_count;
+WEAK volatile uint32_t native_legacy_swap_validation_calls;
+WEAK volatile uint32_t native_legacy_frame_kind[32];
+WEAK volatile uint64_t native_legacy_frame_stats[32][5];
