@@ -59,13 +59,13 @@ def patch_verified_root(base):
         text = text.replace(
             "(SIZE_MAX - VR_HEADER_BYTES - VR_SIGNATURE_BYTES) / 32",
             "(SIZE_MAX - VR_HEADER_BYTES - VR_SIGNATURE_BYTES) / VR_HASH_BYTES")
-        text = text.replace(
-            "(size_t)view.block_count * 32",
-            "(size_t)view.block_count * VR_HASH_BYTES")
+        text = re.sub(
+            r"\((size_t)\)(view\.block_count|count) \* 32",
+            r"(\1)\2 * VR_HASH_BYTES", text)
         text = text.replace(
             "view->hashes + index * 32, 32",
             "view->hashes + index * VR_HASH_BYTES, VR_HASH_BYTES")
-        if text == original or "VR_HASH_BYTES" not in text:
+        if text == original or re.search(r"count \* 32", text) or "VR_HASH_BYTES" not in text:
             raise SystemExit(f"{src}: hash entry patch did not apply")
         src.write_text(text)
 
