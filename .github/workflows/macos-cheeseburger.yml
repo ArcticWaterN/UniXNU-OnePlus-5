@@ -132,13 +132,19 @@ jobs:
       - name: Reset cached XNU worktree
         run: rm -rf out/cheeseburger/tree
 
+      - name: Restore UFS owner policies
+        if: inputs.build_ufs
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/verified-root-os
+            build/verified-root-systemos
+            build/verified-root-host
+          key: ufs-owner-policies-8byte-v1
+
       - name: Prepare UFS owner policies
         if: inputs.build_ufs
         run: |
-          ./unixnu ipsw fetch OS Cryptex1,SystemOS -D "$UNIXNU_DEVICE"
-          mkdir -p device/.cache/firmware/target-volumes
-          cp out/ipsw/21H461/044-76040-038.dmg device/.cache/firmware/target-volumes/
-          cp out/ipsw/21H461/044-76034-038.dmg device/.cache/firmware/target-volumes/
           sed -i '' 's/^# CONFIG_XNU_NATIVE_UFS is not set/CONFIG_XNU_NATIVE_UFS=y/' out/cheeseburger/.config
           # NativeUfsProbe packs the whole UFS stack, so it cannot be linked
           # beside libNativeUfs.a.  Keep its panic hook as a weak stub.
@@ -146,7 +152,13 @@ jobs:
           grep -q '^# CONFIG_XNU_NATIVE_UFS_PROBE is not set' out/cheeseburger/.config
           ./unixnu tree -D "$UNIXNU_DEVICE"
           python3 scripts/prepare-ufs-build.py
-          python3 out/cheeseburger/tree/scripts/build-owner-policies-bline.py
+          if [ ! -f build/verified-root-os/manifest.bin ]; then
+            ./unixnu ipsw fetch OS Cryptex1,SystemOS -D "$UNIXNU_DEVICE"
+            mkdir -p device/.cache/firmware/target-volumes
+            cp out/ipsw/21H461/044-76040-038.dmg device/.cache/firmware/target-volumes/
+            cp out/ipsw/21H461/044-76034-038.dmg device/.cache/firmware/target-volumes/
+            python3 out/cheeseburger/tree/scripts/build-owner-policies-bline.py
+          fi
 
       - name: Build kernel
         env:
