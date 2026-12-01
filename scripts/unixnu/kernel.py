@@ -99,6 +99,8 @@ def build(ctx, modules):
         run(['python3', ctx.tree / 'scripts/prepare-storage-headers.py'], cwd=ctx.tree, env=env,
             log_file=ctx.logs / 'storage-headers.log')
     build_archives(ctx, env)
+    # The bootstrap pass already applied the patch series; do not re-apply it.
+    env['XNU_SKIP_PATCH_LOOP'] = '1'
     run(['bash', script], cwd=ctx.tree, env=env, log_file=ctx.logs / 'kernel.log')
 
 
