@@ -39,3 +39,7 @@ WEAK volatile uint32_t native_a540_sel_count;
 WEAK volatile uint32_t native_a540_sel_last;
 WEAK int native_iogpu_accel_probe(void) { return 0; }
 WEAK void *native_keyevents_allocate(void) { return 0; }
+
+/* The probe archive owns the strong panic flush; when the NativeUfs runtime is
+ * linked the probe cannot be linked beside it, so this keeps XNU linking. */
+WEAK void native_panic_flush(void) {}
