@@ -23,6 +23,23 @@ root = Path(__file__).resolve().parents[1]
 device = root / "device"
 tree = root / "out/cheeseburger/tree"
 
+PANIC_HOOK = newline.join([
+    "",
+    "// CI panic summary: the boot console scrolls the UFS start lines away,",
+    "// so restate the cached root state right before the panic text prints.",
+    'extern "C" void native_panic_flush(void)',
+    "{",
+    "  char text[1200];",
+    "  native_ufs_progress_text(text, sizeof(text));",
+    '  IOLog("NATIVE_UFS_PANIC: failure=%s published=%u reads=%llu failures=%llu",',
+    '        native_ufs_root_failure ? native_ufs_root_failure : "none",',
+    "        (unsigned) native_ufs_blocks_published,",
+    "        (unsigned long long) native_ufs_block_reads,",
+    "        (unsigned long long) native_ufs_block_failures);",
+    '  IOLog("NATIVE_UFS_PANIC_STATE: %s", text);',
+    "}",
+])
+
 
 def patch_board(board):
     text = board.read_text()
@@ -85,13 +102,16 @@ def patch_verified_root(base):
             manifest.write_text(text)
 
 
-def patch_warm(path):
+def patch_warm(path, panic_hook):
     text = path.read_text()
     if "verified.block_count * VR_HASH_BYTES" not in text:
         if "verified.block_count * 32" not in text:
             raise SystemExit(f"{path}: envelope anchor missing")
-        path.write_text(text.replace(
-            "verified.block_count * 32", "verified.block_count * VR_HASH_BYTES"))
+        text = text.replace(
+            "verified.block_count * 32", "verified.block_count * VR_HASH_BYTES")
+    if "NATIVE_UFS_PANIC:" not in text:
+        text = text.rstrip("\n") + "\n" + panic_hook + "\n"
+    path.write_text(text)
 
 
 def patch_prelink(path):
@@ -136,7 +156,7 @@ for base in (root / "kits/VerifiedRoot", tree / "kits/VerifiedRoot", device / "k
 
 for warm in (device / "scripts/NativeUfsWarm.cpp", tree / "scripts/NativeUfsWarm.cpp"):
     if warm.is_file():
-        patch_warm(warm)
+        patch_warm(warm, PANIC_HOOK)
 
 for base in (device, tree):
     prelink = base / "kits/NativePrelink/native_prelink.py"
