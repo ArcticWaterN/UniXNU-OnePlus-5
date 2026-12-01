@@ -55,19 +55,22 @@ def patch_verified_root(base):
     src = base / "src/verified_root.c"
     if src.is_file():
         text = src.read_text()
-        original = text
-        text = text.replace(
-            "(SIZE_MAX - VR_HEADER_BYTES - VR_SIGNATURE_BYTES) / 32",
-            "(SIZE_MAX - VR_HEADER_BYTES - VR_SIGNATURE_BYTES) / VR_HASH_BYTES")
-        text = re.sub(
-            r"\((size_t)\)(view\.block_count|count) \* 32",
-            r"(\1)\2 * VR_HASH_BYTES", text)
-        text = text.replace(
-            "view->hashes + index * 32, 32",
-            "view->hashes + index * VR_HASH_BYTES, VR_HASH_BYTES")
-        if text == original or re.search(r"count \* 32", text) or "VR_HASH_BYTES" not in text:
-            raise SystemExit(f"{src}: hash entry patch did not apply")
-        src.write_text(text)
+        # tree/kits is a symlink to the workspace submodule, so the same file
+        # can be reached twice; skip the second visit instead of failing.
+        if not ("VR_HASH_BYTES" in text and not re.search(r"count \* 32", text)):
+            original = text
+            text = text.replace(
+                "(SIZE_MAX - VR_HEADER_BYTES - VR_SIGNATURE_BYTES) / 32",
+                "(SIZE_MAX - VR_HEADER_BYTES - VR_SIGNATURE_BYTES) / VR_HASH_BYTES")
+            text = re.sub(
+                r"\((size_t)\)(view\.block_count|count) \* 32",
+                r"(\1)\2 * VR_HASH_BYTES", text)
+            text = text.replace(
+                "view->hashes + index * 32, 32",
+                "view->hashes + index * VR_HASH_BYTES, VR_HASH_BYTES")
+            if text == original or re.search(r"count \* 32", text) or "VR_HASH_BYTES" not in text:
+                raise SystemExit(f"{src}: hash entry patch did not apply")
+            src.write_text(text)
 
     manifest = base / "tools/manifest.py"
     if manifest.is_file():
