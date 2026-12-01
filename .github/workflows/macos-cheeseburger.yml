@@ -107,7 +107,7 @@ jobs:
           IPSW_URL: ${{ inputs.ipsw_url }}
           PREBOOT_LAYOUT: ${{ inputs.preboot_layout }}
         run: |
-          set -euo pipefail
+          set -eo pipefail
           extra=()
           if [ "$PREBOOT_LAYOUT" = "true" ]; then
             source="${IPSW_URL:-$(python3 -c 'import tomllib; print(tomllib.load(open("device/board.toml", "rb"))["ipsw"]["url"])')}"
