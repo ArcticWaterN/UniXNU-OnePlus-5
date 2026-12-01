@@ -27,3 +27,15 @@ WEAK volatile uint32_t native_legacy_frame_count;
 WEAK volatile uint32_t native_legacy_swap_validation_calls;
 WEAK volatile uint32_t native_legacy_frame_kind[32];
 WEAK volatile uint64_t native_legacy_frame_stats[32][5];
+
+/* Optional A540 / IOGPU / keystore probes referenced by NativeUfsProbe. */
+WEAK volatile int native_a540_abi_calls;
+WEAK volatile int native_a540_abi_last_method;
+WEAK volatile int native_a540_abi_reports;
+WEAK char native_a540_abi_report[64];
+WEAK volatile uint32_t native_a540_open_count;
+WEAK volatile uint32_t native_a540_open_type;
+WEAK volatile uint32_t native_a540_sel_count;
+WEAK volatile uint32_t native_a540_sel_last;
+WEAK int native_iogpu_accel_probe(void) { return 0; }
+WEAK void *native_keyevents_allocate(void) { return 0; }
