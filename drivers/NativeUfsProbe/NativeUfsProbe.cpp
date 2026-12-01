@@ -420,11 +420,26 @@ h103DumpDisplayClients (void)
 static void
 nativeWatchdogThread (void *, wait_result_t)
 {
+  // The ABL arms the MSM8998 APCS watchdog at 0x17817000; without a
+  // periodic pet XNU is reset after about six minutes.  WDT0_RST is
+  // offset 0x04, magic 1 (drivers/soc/qcom/watchdog_v2.c).
+  static OSSharedPtr<IOMemoryMap> wdtMap;
+  if (!wdtMap) {
+    IODeviceMemory *wdtMemory = IODeviceMemory::withRange (0x17817000, 0x1000);
+    if (wdtMemory != nullptr) {
+      wdtMap = OSSharedPtr<IOMemoryMap> (wdtMemory->map (kIOMapAnywhere), OSNoRetain);
+      wdtMemory->release ();
+    }
+  }
+
   unsigned ticks = 0;
   unsigned seconds = 0;
   unsigned half = 0;
   for (;;) {
     IOSleep (500);
+    if (wdtMap) {
+      *(volatile uint32_t *) ((uint8_t *) wdtMap->getVirtualAddress () + 0x04) = 1;
+    }
     half++;
     if ((half & 1U) == 0U) {
       seconds++;
