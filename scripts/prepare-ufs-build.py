@@ -1,17 +1,27 @@
 #!/usr/bin/env python3
 """CI-time device patches for the NativeUfs real-root build.
 
-board.toml gains the NativeUfs runtime archive and the native-ufs-root boot
-argument.  The prelink kit needs to lift the rebased kext set once the signed
-owner manifests enlarge the kernel __DATA_CONST segment; without the lift the
-emitted candidate collides with a native segment.
+The OnePlus 5 ABL only accepts a ramdisk below roughly 0x18000000, so the ESP
+payload has to stay at the proven 76 MiB.  That caps the kernel at about
+73 MiB, which means the signed owner manifests must store 8-byte block hashes
+instead of the full 32-byte SHA-256 digest.  The hash table itself is still
+signed with the RSA-3072 owner key, so block forgery still needs a 2^64
+preimage.
+
+Patches applied here:
+  * board.toml: NativeUfs runtime archive, native-ufs-root=1, payload 76 MiB
+  * VerifiedRoot: VR_HASH_BYTES (default 32) honoured by the C verifier and by
+    the manifest writer; the CI build passes -DVR_HASH_BYTES=8
+  * NativeUfsWarm.cpp: envelope size uses VR_HASH_BYTES
+  * NativePrelink: lift the rebased kext set clear of the native segments
 """
 import re
 from pathlib import Path
 
 newline = "\n"
 root = Path(__file__).resolve().parents[1]
-bases = [root / "device", root / "out/cheeseburger/tree"]
+device = root / "device"
+tree = root / "out/cheeseburger/tree"
 
 
 def patch_board(board):
@@ -24,10 +34,61 @@ def patch_board(board):
         text = text.replace(
             '  "sheng-pmgr=2",',
             '  "sheng-pmgr=2",' + newline + '  "native-ufs-root=1",')
-    # The linked kernel now carries the signed owner manifests, so the ESP
-    # payload image must grow past the hard-coded 76 MiB.
-    text = re.sub(r'(?m)^size_mib = \d+$', 'size_mib = 192', text, count=1)
+    text = re.sub(r'(?m)^size_mib = \d+$', 'size_mib = 76', text, count=1)
     board.write_text(text)
+
+
+def patch_verified_root(base):
+    header = base / "include/verified_root.h"
+    if header.is_file():
+        text = header.read_text()
+        if "VR_HASH_BYTES" not in text:
+            anchor = "#define VR_BLOCK_BYTES 4096u"
+            if anchor not in text:
+                raise SystemExit(f"{header}: block anchor missing")
+            text = text.replace(
+                anchor,
+                anchor + newline + "#ifndef VR_HASH_BYTES" + newline +
+                "#define VR_HASH_BYTES 32u" + newline + "#endif")
+            header.write_text(text)
+
+    src = base / "src/verified_root.c"
+    if src.is_file():
+        text = src.read_text()
+        original = text
+        text = text.replace(
+            "(SIZE_MAX - VR_HEADER_BYTES - VR_SIGNATURE_BYTES) / 32",
+            "(SIZE_MAX - VR_HEADER_BYTES - VR_SIGNATURE_BYTES) / VR_HASH_BYTES")
+        text = text.replace(
+            "(size_t)view.block_count * 32",
+            "(size_t)view.block_count * VR_HASH_BYTES")
+        text = text.replace(
+            "view->hashes + index * 32, 32",
+            "view->hashes + index * VR_HASH_BYTES, VR_HASH_BYTES")
+        if text == original or "VR_HASH_BYTES" not in text:
+            raise SystemExit(f"{src}: hash entry patch did not apply")
+        src.write_text(text)
+
+    manifest = base / "tools/manifest.py"
+    if manifest.is_file():
+        text = manifest.read_text()
+        if "VR_HASH_BYTES = 8" not in text:
+            if "digest = hashlib.sha256(data).digest()" not in text:
+                raise SystemExit(f"{manifest}: digest anchor missing")
+            text = text.replace("import uuid\n", "import uuid\n\nVR_HASH_BYTES = 8\n")
+            text = text.replace(
+                "digest = hashlib.sha256(data).digest()",
+                "digest = hashlib.sha256(data).digest()[:VR_HASH_BYTES]")
+            manifest.write_text(text)
+
+
+def patch_warm(path):
+    text = path.read_text()
+    if "verified.block_count * VR_HASH_BYTES" not in text:
+        if "verified.block_count * 32" not in text:
+            raise SystemExit(f"{path}: envelope anchor missing")
+        path.write_text(text.replace(
+            "verified.block_count * 32", "verified.block_count * VR_HASH_BYTES"))
 
 
 def patch_prelink(path):
@@ -62,10 +123,19 @@ def patch_emit(path):
             '    print(f"== prelink slide {slide:#x}")'))
 
 
-for base in bases:
-    board = base / "board.toml"
+for board in (device / "board.toml", tree / "board.toml"):
     if board.is_file():
         patch_board(board)
+
+for base in (root / "kits/VerifiedRoot", tree / "kits/VerifiedRoot", device / "kits/VerifiedRoot"):
+    if base.is_dir():
+        patch_verified_root(base)
+
+for warm in (device / "scripts/NativeUfsWarm.cpp", tree / "scripts/NativeUfsWarm.cpp"):
+    if warm.is_file():
+        patch_warm(warm)
+
+for base in (device, tree):
     prelink = base / "kits/NativePrelink/native_prelink.py"
     if prelink.is_file():
         patch_prelink(prelink)
