@@ -15,6 +15,7 @@ Patches applied here:
   * NativeUfsWarm.cpp: envelope size uses VR_HASH_BYTES
   * NativePrelink: lift the rebased kext set clear of the native segments
 """
+import os
 import re
 from pathlib import Path
 
@@ -22,6 +23,7 @@ newline = "\n"
 root = Path(__file__).resolve().parents[1]
 device = root / "device"
 tree = root / "out/cheeseburger/tree"
+WINDOW_4096 = os.environ.get("XNU_WINDOW_BLOCKS") == "4096"
 
 PANIC_HOOK = newline.join([
     "",
@@ -122,23 +124,26 @@ def patch_root_layout(path):
     elif 'static const char wanted[] = "userdata";' not in text:
         raise SystemExit(f"{path}: partition-name anchor missing")
 
-    if "uint32_t blockSize;" not in text:
-        anchor = "  uint8_t sha256[32];\n};"
-        if anchor not in text:
-            raise SystemExit(f"{path}: window struct anchor missing")
-        text = text.replace(anchor, "  uint8_t sha256[32];\n  uint32_t blockSize;\n};")
-        text = text.replace(
-            "if (le32 (entry + 48) != 512 || le32 (entry + 52) != 1) {",
-            "if ((le32 (entry + 48) != 512 && le32 (entry + 48) != 4096) || le32 (entry + 52) != 1) {")
-        text = text.replace(
-            "memcpy (layout->window[index].sha256, entry + 56, 32);",
-            "memcpy (layout->window[index].sha256, entry + 56, 32);\n          layout->window[index].blockSize = le32 (entry + 48);")
-    elif "blockSize = le32" not in text:
-        raise SystemExit(f"{path}: partial block-size patch")
+    if WINDOW_4096:
+        if "uint32_t blockSize;" not in text:
+            anchor = "  uint8_t sha256[32];\n};"
+            if anchor not in text:
+                raise SystemExit(f"{path}: window struct anchor missing")
+            text = text.replace(anchor, "  uint8_t sha256[32];\n  uint32_t blockSize;\n};")
+            text = text.replace(
+                "if (le32 (entry + 48) != 512 || le32 (entry + 52) != 1) {",
+                "if ((le32 (entry + 48) != 512 && le32 (entry + 48) != 4096) || le32 (entry + 52) != 1) {")
+            text = text.replace(
+                "memcpy (layout->window[index].sha256, entry + 56, 32);",
+                "memcpy (layout->window[index].sha256, entry + 56, 32);\n          layout->window[index].blockSize = le32 (entry + 48);")
+        elif "blockSize = le32" not in text:
+            raise SystemExit(f"{path}: partial block-size patch")
     path.write_text(text)
 
 
 def patch_window_read(path):
+    if not WINDOW_4096:
+        return
     text = path.read_text()
     if "uint32_t sector" in text:
         return
@@ -166,6 +171,8 @@ def patch_window_read(path):
 
 
 def patch_block_sector(path):
+    if not WINDOW_4096:
+        return
     text = path.read_text()
     if "uint32_t sector = 512;" in text:
         return
@@ -241,7 +248,8 @@ for warm in (device / "scripts/NativeUfsWarm.cpp", tree / "scripts/NativeUfsWarm
         patch_warm(warm, PANIC_HOOK)
         patch_block_sector(warm)
 
-for base in (root / "drivers/NativeUfs", tree / "drivers/NativeUfs", device / "drivers/NativeUfs"):
+for base in (device / "scripts", tree / "scripts",
+             root / "drivers/NativeUfs", tree / "drivers/NativeUfs", device / "drivers/NativeUfs"):
     layout = base / "RootLayout.h"
     if layout.is_file():
         patch_root_layout(layout)
