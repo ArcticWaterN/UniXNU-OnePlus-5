@@ -144,18 +144,8 @@ jobs:
           # beside libNativeUfs.a.  Keep its panic hook as a weak stub.
           sed -i '' 's/^CONFIG_XNU_NATIVE_UFS_PROBE=y/# CONFIG_XNU_NATIVE_UFS_PROBE is not set/' out/cheeseburger/.config
           grep -q '^# CONFIG_XNU_NATIVE_UFS_PROBE is not set' out/cheeseburger/.config
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path('device/board.toml')
-          s = p.read_text()
-          newline = chr(10)
-          if '"build-native-ufs-runtime.py"' not in s:
-              s = s.replace('  "build-arm-driver.py NativeUfsProbe",', '  "build-arm-driver.py NativeUfsProbe",' + newline + '  "build-native-ufs-runtime.py",')
-          if '"native-ufs-root=1"' not in s:
-              s = s.replace('  "native-ufs-probe=0",', '  "native-ufs-probe=0",' + newline + '  "native-ufs-root=1",')
-          p.write_text(s)
-          PY
           ./unixnu tree -D "$UNIXNU_DEVICE"
+          python3 scripts/prepare-ufs-build.py
           python3 out/cheeseburger/tree/scripts/build-owner-policies-bline.py
 
       - name: Build kernel
