@@ -38,6 +38,10 @@ on:
         description: Mount SystemOS at /private/preboot/Cryptexes/OS with a staged Preboot overlay
         type: boolean
         default: false
+      build_ufs:
+        description: Build NativeUfs and signed owner OS/SystemOS policies
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -127,6 +131,28 @@ jobs:
 
       - name: Reset cached XNU worktree
         run: rm -rf out/cheeseburger/tree
+
+      - name: Prepare UFS owner policies
+        if: inputs.build_ufs
+        run: |
+          ./unixnu ipsw fetch OS Cryptex1,SystemOS -D "$UNIXNU_DEVICE"
+          mkdir -p device/.cache/firmware/target-volumes
+          cp out/ipsw/21H461/044-76040-038.dmg device/.cache/firmware/target-volumes/
+          cp out/ipsw/21H461/044-76034-038.dmg device/.cache/firmware/target-volumes/
+          sed -i '' 's/^# CONFIG_XNU_NATIVE_UFS is not set/CONFIG_XNU_NATIVE_UFS=y/' out/cheeseburger/.config
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('device/board.toml')
+          s = p.read_text()
+          newline = chr(10)
+          if '"build-native-ufs-runtime.py"' not in s:
+              s = s.replace('  "build-arm-driver.py NativeUfsProbe",', '  "build-arm-driver.py NativeUfsProbe",' + newline + '  "build-native-ufs-runtime.py",')
+          if '"native-ufs-root=1"' not in s:
+              s = s.replace('  "native-ufs-probe=0",', '  "native-ufs-probe=0",' + newline + '  "native-ufs-root=1",')
+          p.write_text(s)
+          PY
+          ./unixnu tree -D "$UNIXNU_DEVICE"
+          python3 out/cheeseburger/tree/scripts/build-owner-policies-bline.py
 
       - name: Build kernel
         env:
