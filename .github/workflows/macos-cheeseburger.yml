@@ -160,7 +160,7 @@ jobs:
           echo "== kernel pass 2/2 (full PMGR)"
           sed -i '' 's|"build-sheng-pmgr-stub.py"|"build-sheng-pmgr.py"|' device/board.toml
           grep -q '"build-sheng-pmgr.py"' device/board.toml
-          ./unixnu build kernel "${args[@]}" -D "$UNIXNU_DEVICE"
+          XNU_SKIP_PATCH_LOOP=1 ./unixnu build kernel "${args[@]}" -D "$UNIXNU_DEVICE"
           
       - name: Debug XNU patch source
         if: always()
