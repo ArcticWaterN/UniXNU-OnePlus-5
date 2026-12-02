@@ -150,8 +150,6 @@ jobs:
           # beside libNativeUfs.a.  Keep its panic hook as a weak stub.
           sed -i '' 's/^CONFIG_XNU_NATIVE_UFS_PROBE=y/# CONFIG_XNU_NATIVE_UFS_PROBE is not set/' out/cheeseburger/.config
           grep -q '^# CONFIG_XNU_NATIVE_UFS_PROBE is not set' out/cheeseburger/.config
-          grep -q '^CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y' out/cheeseburger/.config || echo 'CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y' >> out/cheeseburger/.config
-          grep -q '^CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y' out/cheeseburger/.config
           tar xzf "$GITHUB_WORKSPACE/vendor/native-display-kit-v2.tar.gz"
           tar xzf "$GITHUB_WORKSPACE/vendor/native-display-kit-v2.tar.gz" -C device
           ./unixnu tree -D "$UNIXNU_DEVICE"
@@ -203,6 +201,11 @@ jobs:
           sed -i '' 's|"build-sheng-pmgr.py"|"build-sheng-pmgr-stub.py"|' device/board.toml
           grep -q '"build-sheng-pmgr-stub.py"' device/board.toml
           ./unixnu build kernel "${args[@]}" -D "$UNIXNU_DEVICE"
+
+          echo "== enable legacy display for the final pass"
+          sed -i '' 's/^# CONFIG_XNU_NATIVE_LEGACY_DISPLAY is not set/CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y/' out/cheeseburger/.config
+          grep -q '^CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y' out/cheeseburger/.config || echo 'CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y' >> out/cheeseburger/.config
+          grep -q '^CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y' out/cheeseburger/.config
 
           echo "== legacy display archive (display-only)"
           (
