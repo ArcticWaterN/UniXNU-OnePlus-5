@@ -76,9 +76,23 @@ def sign(name, filename, expected_sha, expected_size, expected_uuid):
         subprocess.run(["hdiutil", "detach", str(mount), "-force"], capture_output=True, text=True)
 
 
-sign("os", "044-76040-038.dmg",
-     "3f99b859c9728379110b66657c7b15285bcb1925ad8b5726542e2cdcf8b1028d",
-     6077580800, uuid.UUID("04769D26-2CA0-4825-B443-E2E5F88300F2"))
-sign("systemos", "044-76034-038.dmg",
-     "b4908cde41d23e6bc05e6af51a2c9eeb00cf0f863a6a18b1600c96a3fd70414f",
-     3303014400, uuid.UUID("8846FE78-2910-4297-AF97-D59BB6F8FC16"))
+if not (ROOT / "build/verified-root-os/manifest.bin").is_file():
+    sign("os", "044-76040-038.dmg",
+         "3f99b859c9728379110b66657c7b15285bcb1925ad8b5726542e2cdcf8b1028d",
+         6077580800, uuid.UUID("04769D26-2CA0-4825-B443-E2E5F88300F2"))
+
+# The unsealed APFS image that carries only the dyld shared cache replaces the
+# original sealed SystemOS volume: the IPSW volume has no bootable root
+# snapshot, so the kernel cannot mount it as a sealed SystemOS.
+custom = ROOT / "build/custom-systemos.img"
+if custom.is_file():
+    size = custom.stat().st_size
+    output = ROOT / "build/verified-root-systemos"
+    with custom.open("rb", buffering=1024 * 1024) as stream:
+        record = manifest.make(stream, size, owner, public,
+                               uuid.UUID("8846FE78-2910-4297-AF97-D59BB6F8FC16"), 1, output)
+    print(json.dumps(record, indent=2))
+else:
+    sign("systemos", "044-76034-038.dmg",
+         "b4908cde41d23e6bc05e6af51a2c9eeb00cf0f863a6a18b1600c96a3fd70414f",
+         3303014400, uuid.UUID("8846FE78-2910-4297-AF97-D59BB6F8FC16"))
