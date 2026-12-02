@@ -15,6 +15,7 @@ Patches applied here:
   * NativeUfsWarm.cpp: envelope size uses VR_HASH_BYTES
   * NativePrelink: lift the rebased kext set clear of the native segments
 """
+import base64
 import os
 import re
 from pathlib import Path
@@ -24,6 +25,12 @@ root = Path(__file__).resolve().parents[1]
 device = root / "device"
 tree = root / "out/cheeseburger/tree"
 WINDOW_4096 = os.environ.get("XNU_WINDOW_BLOCKS") == "4096"
+
+# Cryptex1,SystemVolume root hash (IM4P tag cssy) from the 17.7.11 IPSW.
+# APFS reads /chosen/system-volume-auth-blob when the sealed SystemOS volume
+# is mounted; the OS isys blob does not authenticate the cryptex.
+SYSTEM_VOLUME_BLOB = base64.b64decode(
+    "MIHiFgRJTTRQFgRjc3N5FgEwBIHQAgAAAAAAAAABAAAAIAAAAKn07tqT2ws4NHR56uYMHx918VwO2jvWrVmCI2okzOzgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==")
 
 PANIC_HOOK = newline.join([
     "",
@@ -53,7 +60,7 @@ def patch_board(board):
         text = text.replace(
             '  "sheng-pmgr=2",',
             '  "sheng-pmgr=2",' + newline + '  "native-ufs-root=1",')
-    text = re.sub(r'(?m)^size_mib = \d+$', 'size_mib = 80', text, count=1)
+    text = re.sub(r'(?m)^size_mib = \d+$', 'size_mib = 76', text, count=1)
     board.write_text(text)
 
 
@@ -214,6 +221,29 @@ def patch_media_ready(path):
         raise SystemExit(f"{path}: media-ready anchor missing")
 
 
+def patch_root_auth(path):
+    text = path.read_text()
+    old = ('extern "C" int native_verified_block_root_authorized(dev_t device)\n'
+           '{\n'
+           '  return verifiedVolumeQuery(device, "04769D26-2CA0-4825-B443-E2E5F88300F2", nullptr);\n'
+           '}')
+    new = ('extern "C" int native_verified_block_root_authorized(dev_t device)\n'
+           '{\n'
+           '  if (verifiedVolumeQuery(device, "04769D26-2CA0-4825-B443-E2E5F88300F2", nullptr)) return 1;\n'
+           '  return verifiedVolumeQuery(device, "8846FE78-2910-4297-AF97-D59BB6F8FC16", nullptr);\n'
+           '}')
+    if old in text:
+        path.write_text(text.replace(old, new))
+    elif new not in text:
+        raise SystemExit(f"{path}: root-authority anchor missing")
+
+
+def write_system_volume_blob(base):
+    path = base / "scripts/data/SystemVolume.im4p"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(SYSTEM_VOLUME_BLOB)
+
+
 def patch_prelink(path):
     text = path.read_text()
     anchor = "    starts = [item[0] for item in owned]"
@@ -268,6 +298,14 @@ for base in (device / "scripts", tree / "scripts",
     window = base / "RootWindowRead.h"
     if window.is_file():
         patch_window_read(window)
+
+for base in (device, tree):
+    if base.is_dir():
+        write_system_volume_blob(base)
+
+for auth in (device / "scripts/RootAuth.cpp", tree / "scripts/RootAuth.cpp"):
+    if auth.is_file():
+        patch_root_auth(auth)
 
 for base in (device, tree):
     prelink = base / "kits/NativePrelink/native_prelink.py"
