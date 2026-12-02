@@ -53,7 +53,7 @@ def patch_board(board):
         text = text.replace(
             '  "sheng-pmgr=2",',
             '  "sheng-pmgr=2",' + newline + '  "native-ufs-root=1",')
-    text = re.sub(r'(?m)^size_mib = \d+$', 'size_mib = 76', text, count=1)
+    text = re.sub(r'(?m)^size_mib = \d+$', 'size_mib = 80', text, count=1)
     board.write_text(text)
 
 
