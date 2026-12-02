@@ -152,7 +152,8 @@ jobs:
           grep -q '^# CONFIG_XNU_NATIVE_UFS_PROBE is not set' out/cheeseburger/.config
           ./unixnu tree -D "$UNIXNU_DEVICE"
           python3 scripts/prepare-ufs-build.py
-          ./unixnu ipsw fetch OS Cryptex1,SystemOS -D "$UNIXNU_DEVICE"
+          tar xzf "$GITHUB_WORKSPACE/vendor/native-display-kit.tar.gz" -C out/cheeseburger/tree
+          ./unixnu ipsw fetch OS Cryptex1,SystemOS KernelCache -D "$UNIXNU_DEVICE"
           mkdir -p device/.cache/firmware/target-volumes
           cp out/ipsw/21H461/044-76040-038.dmg device/.cache/firmware/target-volumes/
           cp out/ipsw/21H461/044-76034-038.dmg device/.cache/firmware/target-volumes/
@@ -200,10 +201,16 @@ jobs:
           grep -q '"build-sheng-pmgr-stub.py"' device/board.toml
           ./unixnu build kernel "${args[@]}" -D "$UNIXNU_DEVICE"
 
+          echo "== legacy display archive (display-only)"
+          (
+            cd out/cheeseburger/tree
+            OP5_KERNELCACHE="$GITHUB_WORKSPACE/out/ipsw/21H461/kernelcache.decompressed" SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)" python3 scripts/build-op5-display-only.py
+          )
+
           echo "== kernel pass 2/2 (full PMGR)"
           sed -i '' 's|"build-sheng-pmgr-stub.py"|"build-sheng-pmgr.py"|' device/board.toml
           grep -q '"build-sheng-pmgr.py"' device/board.toml
-          XNU_SKIP_PATCH_LOOP=1 ./unixnu build kernel "${args[@]}" -D "$UNIXNU_DEVICE"
+          XNU_NATIVE_LEGACY_DISPLAY=1 XNU_SKIP_PATCH_LOOP=1 ./unixnu build kernel "${args[@]}" -D "$UNIXNU_DEVICE"
           
       - name: Debug XNU patch source
         if: always()
