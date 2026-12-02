@@ -203,6 +203,17 @@ def patch_block_sector(path):
 
 
 
+def patch_media_ready(path):
+    text = path.read_text()
+    old = ('  if (matching && properties && wanted && properties->setObject ("UUID", wanted) &&\n'
+           '      matching->setObject ("IOPropertyMatch", properties)) {')
+    new = '  if (matching && properties && wanted) {'
+    if old in text:
+        path.write_text(text.replace(old, new))
+    elif new not in text:
+        raise SystemExit(f"{path}: media-ready anchor missing")
+
+
 def patch_prelink(path):
     text = path.read_text()
     anchor = "    starts = [item[0] for item in owned]"
@@ -247,6 +258,7 @@ for warm in (device / "scripts/NativeUfsWarm.cpp", tree / "scripts/NativeUfsWarm
     if warm.is_file():
         patch_warm(warm, PANIC_HOOK)
         patch_block_sector(warm)
+        patch_media_ready(warm)
 
 for base in (device / "scripts", tree / "scripts",
              root / "drivers/NativeUfs", tree / "drivers/NativeUfs", device / "drivers/NativeUfs"):
