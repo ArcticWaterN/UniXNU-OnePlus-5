@@ -152,16 +152,11 @@ jobs:
           grep -q '^# CONFIG_XNU_NATIVE_UFS_PROBE is not set' out/cheeseburger/.config
           ./unixnu tree -D "$UNIXNU_DEVICE"
           python3 scripts/prepare-ufs-build.py
-          if [ ! -f build/verified-root-os/manifest.bin ]; then
-            ./unixnu ipsw fetch OS -D "$UNIXNU_DEVICE"
-            mkdir -p device/.cache/firmware/target-volumes
-            cp out/ipsw/21H461/044-76040-038.dmg device/.cache/firmware/target-volumes/
-          fi
-          if [ ! -f build/custom-systemos.img ]; then
-            ./unixnu ipsw fetch Cryptex1,SystemOS -D "$UNIXNU_DEVICE"
-            bash scripts/make-custom-systemos.sh out/ipsw/21H461/044-76034-038.dmg build/custom-systemos.img
-          fi
-          python3 out/cheeseburger/tree/scripts/build-owner-policies-bline.py
+          ./unixnu ipsw fetch OS Cryptex1,SystemOS -D "$UNIXNU_DEVICE"
+          mkdir -p device/.cache/firmware/target-volumes
+          cp out/ipsw/21H461/044-76040-038.dmg device/.cache/firmware/target-volumes/
+          bash scripts/make-custom-systemos.sh out/ipsw/21H461/044-76034-038.dmg build/custom-systemos.img
+          CUSTOM_SYSTEMOS_IMAGE="$PWD/build/custom-systemos.img" python3 out/cheeseburger/tree/scripts/build-owner-policies-bline.py
 
       - name: Build kernel
         env:
