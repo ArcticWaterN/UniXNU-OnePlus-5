@@ -293,7 +293,7 @@ jobs:
           Path('build/nil-gpu-addon.bin').write_bytes(blob)
           print('nil addon',len(blob),'bytes',[f[0] for f in files])
           PY
-                - name: Build payload
+      - name: Build payload
         env:
           UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
         run: |
