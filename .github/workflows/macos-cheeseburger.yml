@@ -150,6 +150,8 @@ jobs:
           # beside libNativeUfs.a.  Keep its panic hook as a weak stub.
           sed -i '' 's/^CONFIG_XNU_NATIVE_UFS_PROBE=y/# CONFIG_XNU_NATIVE_UFS_PROBE is not set/' out/cheeseburger/.config
           grep -q '^# CONFIG_XNU_NATIVE_UFS_PROBE is not set' out/cheeseburger/.config
+          grep -q '^CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y' out/cheeseburger/.config || echo 'CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y' >> out/cheeseburger/.config
+          grep -q '^CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y' out/cheeseburger/.config
           tar xzf "$GITHUB_WORKSPACE/vendor/native-display-kit-v2.tar.gz"
           tar xzf "$GITHUB_WORKSPACE/vendor/native-display-kit-v2.tar.gz" -C device
           ./unixnu tree -D "$UNIXNU_DEVICE"
