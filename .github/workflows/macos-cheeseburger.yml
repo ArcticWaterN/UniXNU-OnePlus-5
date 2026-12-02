@@ -241,8 +241,8 @@ jobs:
           done
           grep -R '^options.*CONFIG_UNION_MOUNTS' out/cheeseburger/tree/.cache/xnu-work/config 2>/dev/null || true
 
-      - name: Build nil Metal addon
-        run: |
+                - name: Build nil Metal addon
+                  run: |
           set -euo pipefail
           mkdir -p build/nil-metal
           cat > build/nil-metal/NativeNilMetalPlugin.mm <<'EOF'
@@ -263,37 +263,37 @@ jobs:
           xcrun clang -target arm64-apple-ios17.0 -isysroot "$SDKROOT" -O2 -fno-objc-arc -bundle -framework Foundation -framework Metal -lobjc -o "$BUNDLE/NilMetal" build/nil-metal/NativeNilMetalPlugin.mm
           strip -x "$BUNDLE/NilMetal"
           python3 - "$BUNDLE/Info.plist" <<'PY'
-import plistlib, sys
-from pathlib import Path
-Path(sys.argv[1]).write_bytes(plistlib.dumps({
- 'CFBundleIdentifier':'com.example.nilmetal',
- 'CFBundleName':'NilMetal',
- 'CFBundleExecutable':'NilMetal',
- 'CFBundlePackageType':'BNDL',
- 'CFBundleVersion':'1',
- 'CFBundleShortVersionString':'1.0',
- 'NSPrincipalClass':'NativeNilMetalDevice',
- 'MinimumOSVersion':'17.0',
-}, fmt=plistlib.FMT_BINARY))
-PY
+          import plistlib, sys
+          from pathlib import Path
+          Path(sys.argv[1]).write_bytes(plistlib.dumps({
+           'CFBundleIdentifier':'com.example.nilmetal',
+           'CFBundleName':'NilMetal',
+           'CFBundleExecutable':'NilMetal',
+           'CFBundlePackageType':'BNDL',
+           'CFBundleVersion':'1',
+           'CFBundleShortVersionString':'1.0',
+           'NSPrincipalClass':'NativeNilMetalDevice',
+           'MinimumOSVersion':'17.0',
+          }, fmt=plistlib.FMT_BINARY))
+          PY
           codesign --force --sign - --pagesize 4096 --identifier org.blu-sharky.NilMetal "$BUNDLE"
           codesign --verify --strict "$BUNDLE"
           python3 - <<'PY'
-import struct, zlib
-from pathlib import Path
-root=Path('build/nil-metal/NilMetal.bundle')
-files=[('addons/NilMetal.bundle/'+p.relative_to(root).as_posix(), 0o755 if p.name=='NilMetal' else 0o644, p.read_bytes()) for p in sorted(root.rglob('*')) if p.is_file()]
-def pad(b): return b + bytes(-len(b)%8)
-body=b''
-for name,mode,data in files:
-    enc=name.encode()+b'\0'
-    packed=zlib.compress(data,9)
-    body += struct.pack('<IIQQ',len(enc),mode,len(data),len(packed)) + pad(enc) + pad(packed)
-blob=b'NGPUADD2'+struct.pack('<IIQ',len(files),0,24+len(body))+body
-Path('build/nil-gpu-addon.bin').write_bytes(blob)
-print('nil addon',len(blob),'bytes',[f[0] for f in files])
-PY
-      - name: Build payload
+          import struct, zlib
+          from pathlib import Path
+          root=Path('build/nil-metal/NilMetal.bundle')
+          files=[('addons/NilMetal.bundle/'+p.relative_to(root).as_posix(), 0o755 if p.name=='NilMetal' else 0o644, p.read_bytes()) for p in sorted(root.rglob('*')) if p.is_file()]
+          def pad(b): return b + bytes(-len(b)%8)
+          body=b''
+          for name,mode,data in files:
+              enc=name.encode()+b'\0'
+              packed=zlib.compress(data,9)
+              body += struct.pack('<IIQQ',len(enc),mode,len(data),len(packed)) + pad(enc) + pad(packed)
+          blob=b'NGPUADD2'+struct.pack('<IIQ',len(files),0,24+len(body))+body
+          Path('build/nil-gpu-addon.bin').write_bytes(blob)
+          print('nil addon',len(blob),'bytes',[f[0] for f in files])
+          PY
+                - name: Build payload
         env:
           UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
         run: |
