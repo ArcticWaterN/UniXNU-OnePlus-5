@@ -155,8 +155,8 @@ jobs:
           ./unixnu ipsw fetch OS Cryptex1,SystemOS -D "$UNIXNU_DEVICE"
           mkdir -p device/.cache/firmware/target-volumes
           cp out/ipsw/21H461/044-76040-038.dmg device/.cache/firmware/target-volumes/
-          bash scripts/make-custom-systemos.sh out/ipsw/21H461/044-76034-038.dmg build/custom-systemos.img
-          CUSTOM_SYSTEMOS_IMAGE="$PWD/build/custom-systemos.img" python3 out/cheeseburger/tree/scripts/build-owner-policies-bline.py
+          cp out/ipsw/21H461/044-76034-038.dmg device/.cache/firmware/target-volumes/
+          python3 out/cheeseburger/tree/scripts/build-owner-policies-bline.py
 
       - name: Build kernel
         env:
