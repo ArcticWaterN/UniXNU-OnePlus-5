@@ -10,6 +10,7 @@ with openssl before writing manifest.bin.
 import hashlib
 import importlib.util
 import json
+import os
 import plistlib
 import subprocess
 import uuid
@@ -84,7 +85,7 @@ if not (ROOT / "build/verified-root-os/manifest.bin").is_file():
 # The unsealed APFS image that carries only the dyld shared cache replaces the
 # original sealed SystemOS volume: the IPSW volume has no bootable root
 # snapshot, so the kernel cannot mount it as a sealed SystemOS.
-custom = ROOT / "build/custom-systemos.img"
+custom = Path(os.environ.get("CUSTOM_SYSTEMOS_IMAGE", str(ROOT / "build/custom-systemos.img")))
 if custom.is_file():
     size = custom.stat().st_size
     output = ROOT / "build/verified-root-systemos"

@@ -26,18 +26,38 @@ hdiutil attach -readonly -nobrowse -mountpoint "$work/src" "$DMG" >/dev/null
 mkdir -p /Volumes/SystemOS/System/Library/Caches
 ditto "$work/src/System/Library/Caches/com.apple.dyld" \
       /Volumes/SystemOS/System/Library/Caches/com.apple.dyld
-ls -l /Volumes/SystemOS/System/Library/Caches/com.apple.dyld | head -5
+du -sh /Volumes/SystemOS/System/Library/Caches/com.apple.dyld
 
 hdiutil detach "$work/src" >/dev/null
 hdiutil detach /Volumes/SystemOS >/dev/null
 
 plist="$work/attach.plist"
 hdiutil attach -readonly -nomount -plist "$work/custom.dmg" >"$plist"
-dev=$(plutil -extract system-entities.0.dev-entry raw -o - "$plist")
+dev=$(python3 - "$plist" <<'PY'
+import plistlib
+import sys
+
+data = plistlib.load(open(sys.argv[1], "rb"))
+entities = data["system-entities"]
+apfs = [e for e in entities if e.get("content-hint") == "Apple_APFS"]
+if not apfs:
+    raise SystemExit("no Apple_APFS partition in the created image")
+print(apfs[0]["dev-entry"])
+PY
+)
 raw="/dev/r${dev#/dev/}"
-echo "raw device $raw"
+echo "apfs partition $dev -> $raw"
 dd if="$raw" of="$OUT" bs=1m status=none
 hdiutil detach "$dev" >/dev/null
 
-ls -l "$OUT"
+python3 - "$OUT" <<'PY'
+import sys
+from pathlib import Path
+
+data = Path(sys.argv[1]).read_bytes()
+print("image bytes", len(data))
+print("first 64 bytes", data[:64].hex())
+if b"NXSB" not in data[:4096]:
+    raise SystemExit("image does not start with an APFS container")
+PY
 shasum -a 256 "$OUT"
