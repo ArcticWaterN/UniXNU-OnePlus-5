@@ -43,3 +43,9 @@ WEAK void *native_keyevents_allocate(void) { return 0; }
 /* The probe archive owns the strong panic flush; when the NativeUfs runtime is
  * linked the probe cannot be linked beside it, so this keeps XNU linking. */
 WEAK void native_panic_flush(void) {}
+/* A-line diagnostic/GPU hooks referenced by the display archive.  The
+ * display-only B-line build does not include the H103 slot writer or the
+ * A540 C3 engine, so keep weak no-op definitions for the link. */
+WEAK volatile uint32_t native_h103_slot_state;
+WEAK void native_log_flush_hook(void) {}
+WEAK int sheng_a540_c3_run(void (*record)(uint32_t)) { (void)record; return -1; }
