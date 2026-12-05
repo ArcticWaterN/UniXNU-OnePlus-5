@@ -1,6 +1,9 @@
 name: macOS nil Metal Data seed (experiment)
 
 on:
+  push:
+    paths:
+      - .github/nilmetal-data-trigger
   workflow_dispatch:
 
 permissions:
