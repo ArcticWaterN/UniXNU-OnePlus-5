@@ -241,7 +241,7 @@ jobs:
           done
           grep -R '^options.*CONFIG_UNION_MOUNTS' out/cheeseburger/tree/.cache/xnu-work/config 2>/dev/null || true
 
-                - name: Build payload
+      - name: Build payload
         env:
           UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
         run: |
