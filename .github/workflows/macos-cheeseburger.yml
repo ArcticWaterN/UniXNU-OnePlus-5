@@ -1,4 +1,5 @@
 name: macOS build (cheeseburger)
+# v7 MDP scanout selftest build trigger
 
 # Kernel and payload for the OnePlus 5 port.  The firmware volume is built separately by
 # edk2-msm8998/build.sh (GCC5) and packaged with the device repository's make-bootimg.py;
