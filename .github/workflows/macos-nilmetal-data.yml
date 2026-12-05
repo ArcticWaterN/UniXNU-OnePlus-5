@@ -27,10 +27,10 @@ jobs:
       - name: Prepare and stage Data seed
         run: |
           export PYTHONPATH="$PWD/device/drivers/DarwinBoot/Test"
-          python3 scripts/prepare-owner-data-fixture.py --skeleton --size-mib 512 --packed --output build/owner-data-fixture
+          mkdir -p build/owner-data-fixture
           mkdir -p build/adreno-metal-plugin
           python3 -c "import pathlib; pathlib.Path('build/adreno-metal-plugin/trust.json').write_text('{}')"
-          python3 scripts/add-gpu-plugin-data.py --bundle build/nil-metal/NilMetal.bundle --name NilMetal.bundle build/owner-data-fixture/owner-data.dbr build/owner-data-fixture/owner-data-nilmetal.dbr
+          python3 scripts/add-gpu-plugin-data.py --bundle build/nil-metal/NilMetal.bundle --name NilMetal.bundle vendor/owner-data-run44.dbr build/owner-data-fixture/owner-data-nilmetal.dbr
       - name: Upload Data seed
         uses: actions/upload-artifact@v4
         with:
