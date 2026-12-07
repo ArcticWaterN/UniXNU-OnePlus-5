@@ -1224,11 +1224,14 @@ allocLowContiguous (IOOptionBits options, uint32_t wanted, uint32_t *capacity,
 }
 
 // H103 persistent log snapshot: SHLOG001 v3 header + 1 MiB kernel msgbuf in the
-// last 32 MiB of the root data partition. Written once after root; the boot
-// log ring holds the early NATIVE_LEGACY lines. TWRP reads the window back
-// read-only. Only the first half of that span is written: on the live OP5 GPT
-// the upper half carries Android backup-GPT data and the very last LBA is the
-// backup GPT header.
+// last 32 MiB of the log partition. Written once after root; the boot log ring
+// holds the early NATIVE_LEGACY lines. TWRP reads the window back read-only.
+//
+// The Android cache partition is preferred: its last 32 MiB are free ext4 data
+// blocks with no GPT or metadata in range. When only a root data partition
+// exists, write just the first 16 MiB of that 32 MiB span, because the upper
+// half can carry live Android backup-GPT data and the last LBA is the backup
+// GPT header.
 #define H103_LOG_BLOCKS 4096U
 #define H103_LOG_SPAN_BLOCKS 8192U
 #define H103_LOG_MSG_BLOCKS 256U
@@ -4313,6 +4316,7 @@ NativeUfsProbe::start (IOService *provider)
     "keymaster", "abl", "xbl", "tz", "devcfg", "devinfo"
   };
   uint64_t rootFirst = 0, rootLast = 0;
+  uint64_t cacheFirst = 0, cacheLast = 0;
   unsigned listed = 0;
   for (uint32_t index = 0; index < entryCount; index++) {
     const uint8_t *entry = data + index * entrySize;
@@ -4337,6 +4341,10 @@ NativeUfsProbe::start (IOService *provider)
       rootFirst = first;
       rootLast = last;
     }
+    if (!__builtin_strcmp (name, "cache")) {
+      cacheFirst = first;
+      cacheLast = last;
+    }
     bool key = false;
     for (unsigned k = 0; k < sizeof (keys) / sizeof (keys[0]); k++) {
       if (!__builtin_strcmp (name, keys[k])) {
@@ -4353,7 +4361,8 @@ NativeUfsProbe::start (IOService *provider)
   }
   ADD ("partitions=%u listed=%u\n", entryCount, listed);
   IOLog ("%s", text);
-  IOLog ("NATIVE_UFS_ROOT: data LBA %llx..%llx\n", rootFirst, rootLast);
+  IOLog ("NATIVE_UFS_ROOT: data LBA %llx..%llx cache LBA %llx..%llx\n",
+         rootFirst, rootLast, cacheFirst, cacheLast);
 
   IOOptionBits readOptions = static_cast<IOOptionBits> (kIODirectionInOut) |
                              static_cast<IOOptionBits> (kIOMemoryPhysicallyContiguous) |
@@ -4659,23 +4668,26 @@ NativeUfsProbe::start (IOService *provider)
     }
   }
 
-  // Persistent log window: the last 32 MiB of userdata_ios. Write one
-  // snapshot synchronously from start (the root path is already proven) and
-  // another from the first 64 MiB of window reads. Neither depends on the
-  // heartbeat thread or on a separately created log thread.
-  fLogBlocks = H103_LOG_BLOCKS;
-  fLogFirst = rootLast >= H103_LOG_SPAN_BLOCKS ?
-      rootLast + 1 - H103_LOG_SPAN_BLOCKS : 0;
+  // Persistent log window: prefer the cache partition's unused 32 MiB tail.
+  // Write one snapshot synchronously from start (the root path is already
+  // proven) and another from the first 64 MiB of window reads. Neither depends
+  // on the heartbeat thread or on a separately created log thread.
+  uint64_t logFirst = cacheFirst ? cacheFirst : rootFirst;
+  uint64_t logLast = cacheFirst ? cacheLast : rootLast;
+  fLogBlocks = cacheFirst ? H103_LOG_SPAN_BLOCKS : H103_LOG_BLOCKS;
+  fLogFirst = logLast >= H103_LOG_SPAN_BLOCKS ?
+      logLast + 1 - H103_LOG_SPAN_BLOCKS : 0;
   fLogImageBytes = rootImageBytes;
   uint32_t logMode = 0;
   PE_parse_boot_argn ("sheng-log", &logMode, sizeof logMode);
-  bool logSafe = logMode == 1 && fLogFirst && rootFirst &&
-                 fLogFirst >= rootFirst &&
-                 fLogFirst + fLogBlocks <= rootLast + 1;
-  IOLog ("NATIVE_UFS_LOG: setup mode=%u first=%llx blocks=%u root=%llx..%llx "
-         "image=%llx safe=%u\n",
+  bool logSafe = logMode == 1 && fLogFirst && logFirst &&
+                 fLogFirst >= logFirst &&
+                 fLogFirst + fLogBlocks <= logLast + 1;
+  IOLog ("NATIVE_UFS_LOG: setup mode=%u first=%llx blocks=%u log=%llx..%llx "
+         "cache=%u image=%llx safe=%u\n",
          logMode, (unsigned long long) fLogFirst, fLogBlocks,
-         (unsigned long long) rootFirst, (unsigned long long) rootLast,
+         (unsigned long long) logFirst, (unsigned long long) logLast,
+         cacheFirst ? 1 : 0,
          (unsigned long long) rootImageBytes, logSafe ? 1 : 0);
   gH103LogMode = logMode;
   gH103LogFirst = fLogFirst;
@@ -4692,10 +4704,11 @@ NativeUfsProbe::start (IOService *provider)
     IOLog ("NATIVE_UFS_LOG: deferred snapshot to window read\n");
     gH103LogFirst = fLogFirst;
   } else {
-    IOLog ("NATIVE_UFS_LOG: disabled mode=%u first=%llx root=%llx..%llx image=%llx\n",
+    IOLog ("NATIVE_UFS_LOG: disabled mode=%u first=%llx log=%llx..%llx "
+           "cache=%u image=%llx\n",
            logMode, (unsigned long long) fLogFirst,
-           (unsigned long long) rootFirst, (unsigned long long) rootLast,
-           (unsigned long long) rootImageBytes);
+           (unsigned long long) logFirst, (unsigned long long) logLast,
+           cacheFirst ? 1 : 0, (unsigned long long) rootImageBytes);
     fLogFirst = 0;
     fLogBlocks = 0;
     gH103LogFirst = 0;
