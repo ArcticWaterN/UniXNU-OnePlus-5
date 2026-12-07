@@ -1224,9 +1224,13 @@ allocLowContiguous (IOOptionBits options, uint32_t wanted, uint32_t *capacity,
 }
 
 // H103 persistent log snapshot: SHLOG001 v3 header + 1 MiB kernel msgbuf in the
-// last 32 MiB of userdata_ios. Written once after root; the boot log ring holds
-// the early NATIVE_LEGACY lines. TWRP reads the window back read-only.
-#define H103_LOG_BLOCKS 8192U
+// last 32 MiB of the root data partition. Written once after root; the boot
+// log ring holds the early NATIVE_LEGACY lines. TWRP reads the window back
+// read-only. Only the first half of that span is written: on the live OP5 GPT
+// the upper half carries Android backup-GPT data and the very last LBA is the
+// backup GPT header.
+#define H103_LOG_BLOCKS 4096U
+#define H103_LOG_SPAN_BLOCKS 8192U
 #define H103_LOG_MSG_BLOCKS 256U
 
 struct H103LogHeader {
@@ -4328,7 +4332,8 @@ NativeUfsProbe::start (IOService *provider)
       name[length++] = (hi == 0 && lo >= 32 && lo < 127) ? char (lo) : '?';
     }
     name[length] = 0;
-    if (!__builtin_strcmp (name, "userdata_ios")) {
+    if (!__builtin_strcmp (name, "userdata_ios") ||
+        (!rootFirst && !__builtin_strcmp (name, "userdata"))) {
       rootFirst = first;
       rootLast = last;
     }
@@ -4348,7 +4353,7 @@ NativeUfsProbe::start (IOService *provider)
   }
   ADD ("partitions=%u listed=%u\n", entryCount, listed);
   IOLog ("%s", text);
-  IOLog ("NATIVE_UFS_ROOT: userdata_ios LBA %llx..%llx\n", rootFirst, rootLast);
+  IOLog ("NATIVE_UFS_ROOT: data LBA %llx..%llx\n", rootFirst, rootLast);
 
   IOOptionBits readOptions = static_cast<IOOptionBits> (kIODirectionInOut) |
                              static_cast<IOOptionBits> (kIOMemoryPhysicallyContiguous) |
@@ -4659,7 +4664,8 @@ NativeUfsProbe::start (IOService *provider)
   // another from the first 64 MiB of window reads. Neither depends on the
   // heartbeat thread or on a separately created log thread.
   fLogBlocks = H103_LOG_BLOCKS;
-  fLogFirst = rootLast >= H103_LOG_BLOCKS ? rootLast + 1 - H103_LOG_BLOCKS : 0;
+  fLogFirst = rootLast >= H103_LOG_SPAN_BLOCKS ?
+      rootLast + 1 - H103_LOG_SPAN_BLOCKS : 0;
   fLogImageBytes = rootImageBytes;
   uint32_t logMode = 0;
   PE_parse_boot_argn ("sheng-log", &logMode, sizeof logMode);
