@@ -13,6 +13,10 @@ again. The volume UUID is unchanged. Nothing is written to Git or to the OS inpu
   com.apple.springboard            BKNoWatchdogs, FBLaunchWatchdogExceptions{com.apple.purplebuddy: 100}, MCForceShowCloudConfigurationUI false
   com.apple.migration              LastSystemVersion (no data migration on every boot)
 and the container directories under /private/var/containers that on a device live on the data volume.
+
+The image is attached with -owners off, which stores 99:99 ownership; iOS mounts the Data volume with owners
+enforced and runs setupd/cfprefsd as mobile (501), so a 0600 file owned by 99 is invisible to it.  The merge
+therefore makes the preference files world-readable/writable and the /mobile preference chain writable.
 """
 import hashlib, json, os, plistlib, subprocess, sys, tempfile
 from pathlib import Path
@@ -30,8 +34,24 @@ def merge_pref(var, name, values):
     data = plistlib.loads(path.read_bytes()) if path.exists() else {}
     data.update(values)
     path.write_bytes(plistlib.dumps(data, fmt=plistlib.FMT_BINARY))
-    os.chmod(path, 0o600)
+    os.chmod(path, 0o666)
     print('pref', name, sorted(values))
+
+def open_to_mobile(mount):
+    """The no-owners attach stores 99:99; mobile (501) must be able to read and cache the domain."""
+    prefs = mount / 'mobile/Library/Preferences'
+    for rel in ('mobile', 'mobile/Library', 'mobile/Library/Preferences'):
+        d = mount / rel
+        if d.is_dir():
+            os.chmod(d, 0o777)
+            print('chmod', d.relative_to(mount), oct(0o777))
+    global_prefs = prefs / '.GlobalPreferences.plist'
+    if not global_prefs.exists():
+        global_prefs.write_bytes(plistlib.dumps({'AppleLanguages': ['en-US'], 'AppleLocale': 'en_US'},
+                                                fmt=plistlib.FMT_BINARY))
+        print('pref .GlobalPreferences')
+    for p in prefs.glob('*.plist'):
+        os.chmod(p, 0o666)
 
 def main():
     if len(sys.argv) != 3:
@@ -78,6 +98,7 @@ def main():
                                    'SilentICDPUpgrade')})
             merge_pref(mount, 'com.apple.managedconfiguration.notbackedup', {
                 'LockdownActivationIndicatesCloudConfigurationAvailable': False})
+            open_to_mobile(mount)
             for sub in ('Bundle', 'Data/System', 'Shared/SystemGroup', 'Temp'):
                 d = mount / 'containers' / sub
                 if not d.is_dir():
