@@ -120,9 +120,29 @@ jobs:
           "$RUNNER_TEMP/llvm20/bin/llvm-objcopy" --version
           echo "$RUNNER_TEMP/llvm20/bin" >> "$GITHUB_PATH"
 
+      - name: Apply 8-core ArmCpu SMP fix
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('drivers/ArmCpu/ArmCpu.cpp')
+          s = p.read_text()
+          old = "  unsigned cpuCount = static_cast<unsigned> (ml_get_max_cpu_number ()) + 1;\n  controller = new IOCPUInterruptController;\n  if ((controller == nullptr) || (controller->initCPUInterruptController (cpuCount, 1) != kIOReturnSuccess)) {"
+          new = "  unsigned cpuCount = static_cast<unsigned> (ml_get_max_cpu_number ()) + 1;\n  // The shared controller is boot-CPU-only; secondaries use direct handlers.\n  const unsigned controllerCpuCount = gSmpWanted ? 1U : cpuCount;\n  controller = new IOCPUInterruptController;\n  if ((controller == nullptr) || (controller->initCPUInterruptController (controllerCpuCount, 1) != kIOReturnSuccess)) {"
+          if old not in s:
+              raise SystemExit('ArmCpu.cpp: SMP patch context not found')
+          p.write_text(s.replace(old, new, 1))
+          print('patched ArmCpu.cpp for 8-core SMP')
+          PY
+
       - name: Select the device
         run: |
           ./unixnu defconfig cheeseburger_defconfig -D "$UNIXNU_DEVICE"
+          sed -i '' 's/"cpus=2"/"cpus=8"/' device/board.toml
+          sed -i '' 's/dram_size = "0x200000000"/dram_size = "0x180000000"/' device/board.toml
+          sed -i '' 's/owned_memory_size = "0x100000000"/owned_memory_size = "0xC0000000"/' device/board.toml
+          grep -q '"cpus=8"' device/board.toml
+          grep -q 'dram_size = "0x180000000"' device/board.toml
+          grep -q 'owned_memory_size = "0xC0000000"' device/board.toml
           ./unixnu fetch xnu libplatform libdispatch AvailabilityVersions libpthread \
                           corecrypto-2023 IOStorageFamily -D "$UNIXNU_DEVICE"
 
@@ -282,7 +302,14 @@ jobs:
           data="$GITHUB_WORKSPACE/build/owner-data-fixture/owner-data.dbr"
           test -f "$data"
           args+=(--data-ramdisk "$data")
+          args+=(--skip-setup)
           ./unixnu build payload "${args[@]}" -D "$UNIXNU_DEVICE"
+          python3 - <<'PY'
+          import json
+          d = json.load(open('out/cheeseburger/payload/payload.json'))
+          assert d.get('skip_setup') is True, d.get('skip_setup')
+          print('skip_setup=true')
+          PY
 
       - name: Build userdata
         if: inputs.build_userdata
