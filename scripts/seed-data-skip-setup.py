@@ -91,7 +91,11 @@ def main():
                 'SBDontDimOrLockOnAC': True,
                 'SBDisableIdleSleep': True})
             merge_pref(mount, 'com.apple.purplebuddy', {
-                'SetupDone': True, 'SetupFinishedAllSteps': True, 'SetupVersion': 11, 'daemonizeNeedsToRun': False})
+                'SetupDone': True, 'SetupFinishedAllSteps': True, 'SetupVersion': 11, 'daemonizeNeedsToRun': False,
+                # iOS 17's PurpleBuddy lockdown domain also exposes these aliases;
+                # keep every spelling true so whichever gate budd reads is set.
+                'BuddySetupDone': True, 'SetupFinished': True, 'SetupAssistantFinished': True,
+                'SetupComplete': True, 'hasFinishedSetup': True, 'profileInstalled': True})
             merge_pref(mount, 'com.apple.purplebuddy.notbackedup', {
                 k: False for k in ('ShouldRunDiagnosticsMiniBuddy', 'ShouldRunHSA2MiniBuddy', 'ShouldRunKeychainSyncMiniBuddy',
                                    'ShouldRunMesaMiniBuddy', 'ShouldRunPaymentMiniBuddy', 'ShouldRunStandardMiniBuddy',
