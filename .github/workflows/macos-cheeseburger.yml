@@ -170,7 +170,17 @@ jobs:
           test -n "$uuid"
           echo "XNU_OWNER_DATA_VOLUME_UUID=$uuid" >> "$GITHUB_ENV"
 
+      - name: Restore XNU tree cache
+        id: xnu-tree
+        uses: actions/cache@v4
+        with:
+          path: out/cheeseburger/tree
+          key: xnu-tree-v1-${{ runner.os }}-${{ inputs.device_ref }}-${{ inputs.preboot_layout }}-${{ inputs.build_ufs }}-${{ inputs.log_probe }}-${{ hashFiles('patches/xnu/**', 'feeds.toml', 'device/unixnu.lock', 'device/feeds.toml') }}
+          restore-keys: |
+            xnu-tree-v1-${{ runner.os }}-${{ inputs.device_ref }}-
+
       - name: Reset cached XNU worktree
+        if: steps.xnu-tree.outputs.cache-hit != 'true'
         run: rm -rf out/cheeseburger/tree
 
       - name: Restore UFS owner policies
