@@ -94,20 +94,31 @@ jobs:
 
       - name: Install host tools
         run: |
-          # The Intel image already ships Homebrew llvm@18 (with
-          # llvm-objcopy). Do not ask for "llvm"/"lld": current LLVM (23.x) has
-          # no Intel macOS bottle, so Homebrew would compile it from source for
-          # hours. HOMEBREW_NO_INSTALL_UPGRADE also keeps the preinstalled
-          # cmake from being rebuilt.
+          # Keep Homebrew small: current LLVM has no Intel macOS bottle and
+          # would compile from source for hours. Mach-O llvm-objcopy comes from
+          # conda-forge in the next step.
           for attempt in 1 2 3; do
             brew install cmake ninja unifdef mtools dtc && break
             echo "brew install failed (attempt $attempt); retrying..." >&2
             sleep 20
           done
           brew list cmake ninja unifdef mtools dtc >/dev/null
-          test -x "$(brew --prefix llvm@18)/bin/llvm-objcopy"
-          echo "$(brew --prefix llvm@18)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
+
+      - name: Install LLVM 20 tools (Mach-O objcopy)
+        run: |
+          # llvm@18 in the image rejects "--globalize-symbol" for Mach-O, and
+          # Homebrew no longer ships Intel bottles for LLVM 20+. conda-forge
+          # still builds osx-64 LLVM 20, so fetch just its tools.
+          curl -fL --retry 3 https://micro.mamba.pm/api/micromamba/osx-64/latest \
+            -o "$RUNNER_TEMP/micromamba.tar.bz2"
+          tar -xjf "$RUNNER_TEMP/micromamba.tar.bz2" -C "$RUNNER_TEMP" bin/micromamba
+          export MAMBA_ROOT_PREFIX="$RUNNER_TEMP/mamba"
+          "$RUNNER_TEMP/bin/micromamba" create -y --no-rc \
+            -p "$RUNNER_TEMP/llvm20" --override-channels -c conda-forge \
+            llvm-tools=20.1.8
+          "$RUNNER_TEMP/llvm20/bin/llvm-objcopy" --version
+          echo "$RUNNER_TEMP/llvm20/bin" >> "$GITHUB_PATH"
 
       - name: Select the device
         run: |
@@ -214,7 +225,7 @@ jobs:
           xcrun ar rcs build/libLegacyDisplayStub.a build/legacy-display-stub.o
           export XNU_EXTRA_LD_ARCHIVES="$PWD/build/libLegacyDisplayStub.a"
 
-          prefix="$(brew --prefix llvm@18)"
+          prefix="$(cd "$(dirname "$(command -v llvm-objcopy)")/.." && pwd)"
           test -x "$prefix/bin/llvm-objcopy"
           sed -i '' "s|/opt/local|$prefix|g" device/scripts/build-sheng-pmgr.py
           sed -i '' "s|/opt/local|$prefix|g" device/scripts/build-native-ufs-runtime.py
