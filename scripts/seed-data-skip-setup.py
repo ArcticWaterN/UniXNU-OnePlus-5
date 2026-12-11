@@ -37,6 +37,44 @@ def merge_pref(var, name, values):
     os.chmod(path, 0o666)
     print('pref', name, sorted(values))
 
+def setup_keys():
+    return {
+        'SetupDone': True, 'SetupFinishedAllSteps': True, 'SetupVersion': 11,
+        'daemonizeNeedsToRun': False,
+        'BuddySetupDone': True, 'SetupFinished': True,
+        'SetupAssistantFinished': True, 'SetupComplete': True,
+        'hasFinishedSetup': True, 'profileInstalled': True,
+        'FirstPurpleBuddyCompletion': True,
+    }
+
+def seed_lockdown(mount):
+    """The Setup gate is the lockdownd domain com.apple.PurpleBuddy, not just the
+    mobile preferences plist.  Seed the domain (data_ark) and a root mirror."""
+    root = mount / 'root'
+    lock = root / 'Library/Lockdown'
+    prefs = root / 'Library/Preferences'
+    lock.mkdir(parents=True, exist_ok=True)
+    prefs.mkdir(parents=True, exist_ok=True)
+    for d in (root, root / 'Library', lock, prefs):
+        os.chmod(d, 0o777)
+    p = prefs / 'com.apple.purplebuddy.plist'
+    p.write_bytes(plistlib.dumps(setup_keys(), fmt=plistlib.FMT_BINARY))
+    os.chmod(p, 0o666)
+    ark = lock / 'data_ark.plist'
+    data = {}
+    if ark.exists():
+        try:
+            data = plistlib.loads(ark.read_bytes())
+        except Exception:
+            data = {}
+    for domain in ('com.apple.PurpleBuddy', 'com.apple.purplebuddy'):
+        entry = data.get(domain) if isinstance(data.get(domain), dict) else {}
+        entry.update(setup_keys())
+        data[domain] = entry
+    ark.write_bytes(plistlib.dumps(data, fmt=plistlib.FMT_BINARY))
+    os.chmod(ark, 0o666)
+    print('lockdown data_ark domains', sorted(data))
+
 def open_to_mobile(mount):
     """The no-owners attach stores 99:99; mobile (501) must be able to read and cache the domain."""
     prefs = mount / 'mobile/Library/Preferences'
@@ -98,12 +136,7 @@ def main():
                 'SBDisableAutoDim': True,
                 'SBDontDimOrLockOnAC': True,
                 'SBDisableIdleSleep': True})
-            merge_pref(mount, 'com.apple.purplebuddy', {
-                'SetupDone': True, 'SetupFinishedAllSteps': True, 'SetupVersion': 11, 'daemonizeNeedsToRun': False,
-                # iOS 17's PurpleBuddy lockdown domain also exposes these aliases;
-                # keep every spelling true so whichever gate budd reads is set.
-                'BuddySetupDone': True, 'SetupFinished': True, 'SetupAssistantFinished': True,
-                'SetupComplete': True, 'hasFinishedSetup': True, 'profileInstalled': True})
+            merge_pref(mount, 'com.apple.purplebuddy', setup_keys())
             merge_pref(mount, 'com.apple.purplebuddy.notbackedup', {
                 k: False for k in ('ShouldRunDiagnosticsMiniBuddy', 'ShouldRunHSA2MiniBuddy', 'ShouldRunKeychainSyncMiniBuddy',
                                    'ShouldRunMesaMiniBuddy', 'ShouldRunPaymentMiniBuddy', 'ShouldRunStandardMiniBuddy',
@@ -111,6 +144,7 @@ def main():
             merge_pref(mount, 'com.apple.managedconfiguration.notbackedup', {
                 'LockdownActivationIndicatesCloudConfigurationAvailable': False})
             open_to_mobile(mount)
+            seed_lockdown(mount)
             for sub in ('Bundle', 'Data/System', 'Shared/SystemGroup', 'Temp'):
                 d = mount / 'containers' / sub
                 if not d.is_dir():
