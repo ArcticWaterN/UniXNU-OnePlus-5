@@ -52,6 +52,14 @@ def open_to_mobile(mount):
         print('pref .GlobalPreferences')
     for p in prefs.glob('*.plist'):
         os.chmod(p, 0o666)
+    # mobile_obliterator --init treats a Data volume without the completed-wipe
+    # marker as an interrupted obliteration and erases it on every boot, which
+    # also erases SetupDone.  A real device Data volume carries this marker.
+    marker = mount / '.obliterated'
+    if not marker.exists():
+        marker.write_bytes(b'')
+        print('marker .obliterated')
+    os.chmod(marker, 0o666)
 
 def main():
     if len(sys.argv) != 3:
