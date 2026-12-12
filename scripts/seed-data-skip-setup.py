@@ -98,6 +98,18 @@ def open_to_mobile(mount):
         marker.write_bytes(b'')
         print('marker .obliterated')
     os.chmod(marker, 0o666)
+    # Kernel-side exec redirect target: /usr/libexec/mobile_obliterator is
+    # replaced with this tiny exit(0) Mach-O, so the finish-obliteration boot
+    # task succeeds without erasing the seeded Data volume.
+    true_src = ROOT / 'scripts/true-arm64'
+    if true_src.is_file():
+        tmp = mount / 'tmp'
+        tmp.mkdir(parents=True, exist_ok=True)
+        os.chmod(tmp, 0o777)
+        dst = tmp / 'true'
+        dst.write_bytes(true_src.read_bytes())
+        os.chmod(dst, 0o755)
+        print('seed /private/var/tmp/true')
 
 def main():
     if len(sys.argv) != 3:
