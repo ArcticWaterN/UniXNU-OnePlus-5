@@ -886,7 +886,7 @@ index 5dcf00e..dcadbaf 100644
 +	e = &native_xpc_ring[w % NATIVE_XPC_RING];
 +		/* H247: bootstrap look-ups carry the service name inline.  Record only
 +	 * that string (never any other message body), from SpringBoard only. */
-+	if ((unsigned)from == (unsigned)native_xpc_pids[0] &&
++	if (0 && /* H247 off: raw kmsg body walk faulted in memcmp */ (unsigned)from == (unsigned)native_xpc_pids[0] &&
 +	    ((unsigned)hdr->msgh_id == 0x40000324u ||
 +	    (unsigned)hdr->msgh_id == 0x40000325u)) {
 +		const char *base = (const char *)hdr;
