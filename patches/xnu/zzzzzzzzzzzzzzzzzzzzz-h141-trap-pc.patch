@@ -1,0 +1,34 @@
+diff --git a/bsd/uxkern/ux_exception.c b/bsd/uxkern/ux_exception.c
+--- a/bsd/uxkern/ux_exception.c
++++ b/bsd/uxkern/ux_exception.c
+@@ -180,4 +180,22 @@
+ 		printf("NATIVE_TRAP: pid=%d comm=%s exc=%d code=0x%llx sub=0x%llx sig=%d\n",
+ 		    proc_getpid(p), p->p_comm, exception,
+ 		    (unsigned long long)code, (unsigned long long)subcode, ux_signal);
++		/* H141: EXC_BAD_ACCESS carries the fault address, not the pc, in
++		 * subcode.  Read the saved ARM_THREAD_STATE64 so the log names the
++		 * faulting instruction; the state is 32-bit words, two per register. */
++		uint64_t native_trap_pc = (uint64_t)subcode;
++		if (exception == EXC_BAD_ACCESS) {
++			unsigned int ts[68];
++			unsigned int ts_count = 68;
++			extern int thread_get_state(thread_t, int, unsigned int *, unsigned int *);
++			if (thread_get_state(thread, 6, ts, &ts_count) == 0) {
++				native_trap_pc = ((uint64_t)ts[65] << 32) | ts[64];
++				printf("NATIVE_TRAP_PC: pid=%d comm=%s pc=0x%llx lr=0x%llx sp=0x%llx far=0x%llx\n",
++				    proc_getpid(p), p->p_comm,
++				    (unsigned long long)native_trap_pc,
++				    ((unsigned long long)ts[61] << 32) | ts[60],
++				    ((unsigned long long)ts[63] << 32) | ts[62],
++				    (unsigned long long)subcode);
++			}
++		}
+ 		if (exception == EXC_BREAKPOINT) {
+@@ -185,4 +202,7 @@
+ 			native_report_trap_image(p, (uint64_t)subcode);
+ 			native_report_trap_strings(p, (uint64_t)subcode);
+ 		}
++		if (exception == EXC_BAD_ACCESS) {
++			native_report_trap_image(p, native_trap_pc);
++		}
+ 		ut->uu_exception = exception;
