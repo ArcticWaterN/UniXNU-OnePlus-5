@@ -325,6 +325,12 @@ jobs:
           test -f "$data"
           args+=(--data-ramdisk "$data")
           args+=(--skip-setup)
+          # H144: use this repository's seed tool so the Data seed carries the
+          # mobileactivationd DataArk / activation state even when the XNU tree
+          # came from cache.
+          if [ -d out/cheeseburger/tree/scripts ]; then
+            cp scripts/seed-data-skip-setup.py out/cheeseburger/tree/scripts/seed-data-skip-setup.py
+          fi
           ./unixnu build payload "${args[@]}" -D "$UNIXNU_DEVICE"
           python3 - <<'PY'
           import json
