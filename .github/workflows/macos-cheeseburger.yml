@@ -157,16 +157,34 @@ jobs:
           # bottom edge only travels a fraction of the panel and SpringBoard's
           # lock-screen home gesture never fires.  The HID descriptor declares a
           # 0x7fff logical maximum, so pass the producer's values through.
+          #
+          # The kernel compiles the display kit's copy (device/drivers/NativeInput,
+          # extracted from vendor/native-display-kit-v24.tar.gz), not the
+          # drivers/NativeHidInput submodule, so every candidate is patched.  A
+          # later step re-extracts the kit; this step runs after that and the
+          # "Build kernel" step patches again right before compiling.
           python3 - <<'PY'
           from pathlib import Path
-          p = Path('drivers/NativeHidInput/NativeHidInput.cpp')
-          s = p.read_text()
           old = 'unsigned x=transformCoordinate(xs[i],30480),y=transformCoordinate(ys[i],20320);'
           new = 'unsigned x=transformCoordinate(xs[i],32768),y=transformCoordinate(ys[i],32768);'
-          if old not in s:
-              raise SystemExit('NativeHidInput.cpp: touch normalization context not found')
-          p.write_text(s.replace(old, new, 1))
-          print('patched NativeHidInput.cpp touch normalization')
+          patched = []
+          for name in ('drivers/NativeHidInput/NativeHidInput.cpp',
+                       'drivers/NativeInput/NativeHidInput.cpp',
+                       'device/drivers/NativeInput/NativeHidInput.cpp'):
+              p = Path(name)
+              if not p.is_file():
+                  continue
+              s = p.read_text()
+              if new in s:
+                  patched.append(name + ' (already)')
+                  continue
+              if old not in s:
+                  continue
+              p.write_text(s.replace(old, new, 1))
+              patched.append(name)
+          if not patched:
+              raise SystemExit('touch normalization: no NativeHidInput.cpp candidate carried the context')
+          print('patched touch normalization:', ', '.join(patched))
           PY
 
       - name: Select the device
@@ -279,6 +297,31 @@ jobs:
         run: |
           args=()
           if [ -n "$IPSW_URL" ]; then args+=(--ipsw "$IPSW_URL"); fi
+
+          # Re-apply the touch normalization fix right before compiling: the
+          # kernel builds device/drivers/NativeInput/NativeHidInput.cpp (the
+          # display kit's copy), and "unixnu build kernel" re-assembles the tree.
+          python3 - <<'PY'
+          from pathlib import Path
+          old = 'unsigned x=transformCoordinate(xs[i],30480),y=transformCoordinate(ys[i],20320);'
+          new = 'unsigned x=transformCoordinate(xs[i],32768),y=transformCoordinate(ys[i],32768);'
+          done = []
+          for name in ('device/drivers/NativeInput/NativeHidInput.cpp',
+                       'drivers/NativeInput/NativeHidInput.cpp',
+                       'drivers/NativeHidInput/NativeHidInput.cpp'):
+              p = Path(name)
+              if not p.is_file():
+                  continue
+              s = p.read_text()
+              if new in s:
+                  done.append(name + ' (already)')
+              elif old in s:
+                  p.write_text(s.replace(old, new, 1))
+                  done.append(name)
+          print('build-time touch normalization:', ', '.join(done) or 'no candidate')
+          if not done:
+              raise SystemExit('build-time touch normalization: no NativeHidInput.cpp candidate')
+          PY
 
           # Weak fallbacks for the optional legacy display kit referenced by
           # NativeUfsProbe.  A real display archive would override them.
