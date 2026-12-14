@@ -148,6 +148,27 @@ jobs:
           print('patched ArmCpu.cpp for 8-core SMP')
           PY
 
+      - name: Fix touch coordinate normalization
+        run: |
+          # The pinned ShengHidInput revision normalises the raw RMI coordinates
+          # to 0..32767 in cb_decode() and then normalises them a second time
+          # with the 30480/20320 axis maxima of a different producer.  Every Y
+          # above 20320 is clamped to the bottom edge, so a swipe up from the
+          # bottom edge only travels a fraction of the panel and SpringBoard's
+          # lock-screen home gesture never fires.  The HID descriptor declares a
+          # 0x7fff logical maximum, so pass the producer's values through.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('drivers/NativeHidInput/NativeHidInput.cpp')
+          s = p.read_text()
+          old = 'unsigned x=transformCoordinate(xs[i],30480),y=transformCoordinate(ys[i],20320);'
+          new = 'unsigned x=transformCoordinate(xs[i],32768),y=transformCoordinate(ys[i],32768);'
+          if old not in s:
+              raise SystemExit('NativeHidInput.cpp: touch normalization context not found')
+          p.write_text(s.replace(old, new, 1))
+          print('patched NativeHidInput.cpp touch normalization')
+          PY
+
       - name: Select the device
         run: |
           ./unixnu defconfig cheeseburger_defconfig -D "$UNIXNU_DEVICE"
