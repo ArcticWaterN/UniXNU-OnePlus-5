@@ -150,41 +150,73 @@ jobs:
 
       - name: Fix touch coordinate normalization
         run: |
-          # The pinned ShengHidInput revision normalises the raw RMI coordinates
-          # to 0..32767 in cb_decode() and then normalises them a second time
-          # with the 30480/20320 axis maxima of a different producer.  Every Y
-          # above 20320 is clamped to the bottom edge, so a swipe up from the
-          # bottom edge only travels a fraction of the panel and SpringBoard's
-          # lock-screen home gesture never fires.  The HID descriptor declares a
-          # 0x7fff logical maximum, so pass the producer's values through.
+          # 1) The pinned ShengHidInput revision normalises the raw RMI coordinates
+          #    to 0..32767 in cb_decode() and then normalises them a second time
+          #    with the 30480/20320 axis maxima of a different producer.  Every Y
+          #    above 20320 is clamped to the bottom edge, so a swipe up from the
+          #    bottom edge only travels a fraction of the panel and SpringBoard's
+          #    lock-screen home gesture never fires.  The HID descriptor declares
+          #    a 0x7fff logical maximum, so pass the producer's values through.
+          # 2) Inject a synthetic Home (Consumer 0x40 Menu) press from the driver
+          #    timer: report 2 already declares Menu/Power/Volume, and on a
+          #    home-button device (iPad7,1) the Home usage dismisses the lock
+          #    screen without relying on the edge-gesture path.
+          # 3) Log the edge-marking counters so a boot tells whether the
+          #    kIOHIDDigitizerEventFromEdgeTip wrapper installed.
           #
           # The kernel compiles the display kit's copy (device/drivers/NativeInput,
           # extracted from vendor/native-display-kit-v24.tar.gz), not the
-          # drivers/NativeHidInput submodule, so every candidate is patched.  A
-          # later step re-extracts the kit; this step runs after that and the
-          # "Build kernel" step patches again right before compiling.
+          # drivers/NativeHidInput submodule, so every candidate is patched.
           python3 - <<'PY'
           from pathlib import Path
-          old = 'unsigned x=transformCoordinate(xs[i],30480),y=transformCoordinate(ys[i],20320);'
-          new = 'unsigned x=transformCoordinate(xs[i],32768),y=transformCoordinate(ys[i],32768);'
-          patched = []
-          for name in ('drivers/NativeHidInput/NativeHidInput.cpp',
-                       'drivers/NativeInput/NativeHidInput.cpp',
-                       'device/drivers/NativeInput/NativeHidInput.cpp'):
+
+          NORM_OLD = 'unsigned x=transformCoordinate(xs[i],30480),y=transformCoordinate(ys[i],20320);'
+          NORM_NEW = 'unsigned x=transformCoordinate(xs[i],32768),y=transformCoordinate(ys[i],32768);'
+          INSTALL_OLD = 'edge::install(driver);'
+          INSTALL_NEW = ('edge::install(driver);'
+                         'IOLog("TOUCH19 edge installed=%u\\n",(unsigned)edge::native_touch_edge_stats[0]);')
+          TICK_OLD = 'native_hid_live_checkpoint(self);'
+          TICK_NEW = '''native_hid_live_checkpoint(self);
+              {   // H147: synthetic Home (Consumer 0x40 Menu) press. down on tick%12==0, up on ==2.
+                  static unsigned homeTicks;
+                  unsigned ph=(++homeTicks)%12;
+                  if(homeTicks<12*30 && (ph==0||ph==2) && self->hasEventDriverCached()) {
+                      unsigned char hp[2]={2,(unsigned char)(ph==0?1:0)};
+                      IOBufferMemoryDescriptor *hb=IOBufferMemoryDescriptor::withBytes(hp,2,kIODirectionNone);
+                      if(hb){self->handleReport(hb,0,0);hb->release();}
+                      IOLog("TOUCH19 home press %s\\n",ph==0?"down":"up");
+                  }
+              }'''
+          CKPT_OLD = 'IOLog("TOUCH19 checkpoint'
+          CKPT_NEW = ('IOLog("TOUCH19 edge inst=%u contacts=%u atedge=%u skipped=%u\\n",'
+                      '(unsigned)edge::native_touch_edge_stats[0],(unsigned)edge::native_touch_edge_stats[1],'
+                      '(unsigned)edge::native_touch_edge_stats[2],(unsigned)edge::native_touch_edge_stats[3]);'
+                      'IOLog("TOUCH19 checkpoint')
+
+          candidates = ['device/drivers/NativeInput/NativeHidInput.cpp',
+                        'drivers/NativeInput/NativeHidInput.cpp',
+                        'drivers/NativeHidInput/NativeHidInput.cpp']
+          done = []
+          for name in candidates:
               p = Path(name)
               if not p.is_file():
                   continue
               s = p.read_text()
-              if new in s:
-                  patched.append(name + ' (already)')
-                  continue
-              if old not in s:
-                  continue
-              p.write_text(s.replace(old, new, 1))
-              patched.append(name)
-          if not patched:
-              raise SystemExit('touch normalization: no NativeHidInput.cpp candidate carried the context')
-          print('patched touch normalization:', ', '.join(patched))
+              applied = []
+              if NORM_OLD in s:
+                  s = s.replace(NORM_OLD, NORM_NEW, 1); applied.append('norm')
+              if INSTALL_OLD in s:
+                  s = s.replace(INSTALL_OLD, INSTALL_NEW, 1); applied.append('edge-log')
+              if TICK_OLD in s and 'H147' not in s:
+                  s = s.replace(TICK_OLD, TICK_NEW, 1); applied.append('home-key')
+              if CKPT_OLD in s and 'TOUCH19 edge inst=' not in s:
+                  s = s.replace(CKPT_OLD, CKPT_NEW, 1); applied.append('edge-stats')
+              if applied:
+                  p.write_text(s)
+              done.append(name + ':' + ('+'.join(applied) if applied else 'none'))
+          print('touch patch:', '; '.join(done))
+          if not any('home-key' in d for d in done):
+              raise SystemExit('touch patch: no NativeHidInput.cpp candidate got the home-key injection')
           PY
 
       - name: Select the device
@@ -298,13 +330,33 @@ jobs:
           args=()
           if [ -n "$IPSW_URL" ]; then args+=(--ipsw "$IPSW_URL"); fi
 
-          # Re-apply the touch normalization fix right before compiling: the
+          # Re-apply the touch/native-input patches right before compiling: the
           # kernel builds device/drivers/NativeInput/NativeHidInput.cpp (the
           # display kit's copy), and "unixnu build kernel" re-assembles the tree.
           python3 - <<'PY'
           from pathlib import Path
-          old = 'unsigned x=transformCoordinate(xs[i],30480),y=transformCoordinate(ys[i],20320);'
-          new = 'unsigned x=transformCoordinate(xs[i],32768),y=transformCoordinate(ys[i],32768);'
+          NORM_OLD = 'unsigned x=transformCoordinate(xs[i],30480),y=transformCoordinate(ys[i],20320);'
+          NORM_NEW = 'unsigned x=transformCoordinate(xs[i],32768),y=transformCoordinate(ys[i],32768);'
+          INSTALL_OLD = 'edge::install(driver);'
+          INSTALL_NEW = ('edge::install(driver);'
+                         'IOLog("TOUCH19 edge installed=%u\\n",(unsigned)edge::native_touch_edge_stats[0]);')
+          TICK_OLD = 'native_hid_live_checkpoint(self);'
+          TICK_NEW = '''native_hid_live_checkpoint(self);
+              {   // H147: synthetic Home (Consumer 0x40 Menu) press. down on tick%12==0, up on ==2.
+                  static unsigned homeTicks;
+                  unsigned ph=(++homeTicks)%12;
+                  if(homeTicks<12*30 && (ph==0||ph==2) && self->hasEventDriverCached()) {
+                      unsigned char hp[2]={2,(unsigned char)(ph==0?1:0)};
+                      IOBufferMemoryDescriptor *hb=IOBufferMemoryDescriptor::withBytes(hp,2,kIODirectionNone);
+                      if(hb){self->handleReport(hb,0,0);hb->release();}
+                      IOLog("TOUCH19 home press %s\\n",ph==0?"down":"up");
+                  }
+              }'''
+          CKPT_OLD = 'IOLog("TOUCH19 checkpoint'
+          CKPT_NEW = ('IOLog("TOUCH19 edge inst=%u contacts=%u atedge=%u skipped=%u\\n",'
+                      '(unsigned)edge::native_touch_edge_stats[0],(unsigned)edge::native_touch_edge_stats[1],'
+                      '(unsigned)edge::native_touch_edge_stats[2],(unsigned)edge::native_touch_edge_stats[3]);'
+                      'IOLog("TOUCH19 checkpoint')
           done = []
           for name in ('device/drivers/NativeInput/NativeHidInput.cpp',
                        'drivers/NativeInput/NativeHidInput.cpp',
@@ -312,15 +364,21 @@ jobs:
               p = Path(name)
               if not p.is_file():
                   continue
-              s = p.read_text()
-              if new in s:
-                  done.append(name + ' (already)')
-              elif old in s:
-                  p.write_text(s.replace(old, new, 1))
-                  done.append(name)
-          print('build-time touch normalization:', ', '.join(done) or 'no candidate')
-          if not done:
-              raise SystemExit('build-time touch normalization: no NativeHidInput.cpp candidate')
+              s = p.read_text(); applied = []
+              if NORM_OLD in s:
+                  s = s.replace(NORM_OLD, NORM_NEW, 1); applied.append('norm')
+              if INSTALL_OLD in s and 'TOUCH19 edge installed=' not in s:
+                  s = s.replace(INSTALL_OLD, INSTALL_NEW, 1); applied.append('edge-log')
+              if TICK_OLD in s and 'H147' not in s:
+                  s = s.replace(TICK_OLD, TICK_NEW, 1); applied.append('home-key')
+              if CKPT_OLD in s and 'TOUCH19 edge inst=' not in s:
+                  s = s.replace(CKPT_OLD, CKPT_NEW, 1); applied.append('edge-stats')
+              if applied:
+                  p.write_text(s)
+              done.append(name + ':' + ('+'.join(applied) if applied else 'none'))
+          print('build-time touch patch:', '; '.join(done))
+          if not any('home-key' in d or 'H147' in Path(d.split(':')[0]).read_text() for d in done):
+              raise SystemExit('build-time touch patch: home-key injection missing')
           PY
 
           # Weak fallbacks for the optional legacy display kit referenced by
