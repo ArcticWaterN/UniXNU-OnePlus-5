@@ -632,6 +632,11 @@ jobs:
               assert old in s, 'range anchor missing'
               s = s.replace(old, new, 1); applied.append('range')
 
+              old = '            gGopW = gv.v_width;\n            gGopH = gv.v_height;'
+              new = '            gGopW = (uint32_t)gv.v_width;\n            gGopH = (uint32_t)gv.v_height;'
+              assert old in s, 'gop dims anchor missing'
+              s = s.replace(old, new, 1); applied.append('gop-cast')
+
               old = '''    if (ArmSmmu4KBuild(&c.cfg, r, nr, reinterpret_cast<uint64_t *>(c.tables.cpu),
                                  c.tables.bytes / 4096, &c.tables_result) != ArmSmmu4KSuccess)
                   return c.fail(4, "smmu build");
@@ -639,14 +644,15 @@ jobs:
               new = '''    if (!gPanelOk) {
                   PE_Video pv = {};
                   PE_current_console(&pv);
-                  const uint32_t pstride = (uint32_t)((pv.v_width * 4u + 63u) & ~63u);
-                  const size_t pbytes = (size_t)pstride * pv.v_height;
-                  if (pv.v_width == 1080 && pv.v_height == 1920 && pbytes <= 0x900000 &&
+                  const unsigned pwidth = (unsigned)pv.v_width, pheight = (unsigned)pv.v_height;
+                  const uint32_t pstride = (uint32_t)((pwidth * 4u + 63u) & ~63u);
+                  const size_t pbytes = (size_t)pstride * pheight;
+                  if (pwidth == 1080 && pheight == 1920 && pbytes <= 0x900000 &&
                       gPanel[0].init(pbytes, 0x00000000fffff000ULL) &&
                       gPanel[1].init(pbytes, 0x00000000fffff000ULL)) {
                       cleanDcache(gPanel[0].cpu, pbytes); invalidateDcache(gPanel[0].cpu, pbytes);
                       cleanDcache(gPanel[1].cpu, pbytes); invalidateDcache(gPanel[1].cpu, pbytes);
-                      gPanelStride = pstride; gPanelW = pv.v_width; gPanelH = pv.v_height;
+                      gPanelStride = pstride; gPanelW = pwidth; gPanelH = pheight;
                       gPanelBytes = (uint32_t)pbytes; gPanelOk = true;
                       r[nr++] = { kPanelIova0, gPanel[0].phys, pbytes, ArmSmmu4KRead | ArmSmmu4KWrite, 0, 3 };
                       r[nr++] = { kPanelIova1, gPanel[1].phys, pbytes, ArmSmmu4KRead | ArmSmmu4KWrite, 0, 3 };
@@ -655,7 +661,7 @@ jobs:
                             pstride, (unsigned)gPanelBytes);
                   } else {
                       IOLog("NATIVE_GPU_PRESENT: panel alloc failed %ux%u stride=%u bytes=%u\\n",
-                            pv.v_width, pv.v_height, pstride, (unsigned)pbytes);
+                            pwidth, pheight, pstride, (unsigned)pbytes);
                   }
               }
               gStaticCount = nr > 64 ? 64 : nr;
@@ -667,7 +673,7 @@ jobs:
               assert old in s, 'smmu build anchor missing'
               s = s.replace(old, new, 1); applied.append('panels')
 
-              start = s.index('extern "C" int native_a540_submit_iova(uint64_t iova, unsigned words, uint64_t *fence)')
+              start = s.rindex('extern "C" int native_a540_submit_iova(uint64_t iova, unsigned words, uint64_t *fence) {')
               end = s.index('extern "C" int native_a540_wait_fence(', start)
               newfn = '''extern "C" int native_a540_submit_iova(uint64_t iova, unsigned words, uint64_t *fence) {
               if (!gC3 || !gA540EngineUp || !fence || !words || words > kBigIbBytes / 4)
