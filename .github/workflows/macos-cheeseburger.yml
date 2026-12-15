@@ -363,6 +363,12 @@ jobs:
           XNU_OWNER_BOOT_MANIFEST: 0
           XNU_OWNER_DATA_VOLATILE: 1
           XNU_NATIVE_RAM_BLOCK: 1
+          # H149b: force-load libNativeKeyStoreEvents.a.  The archive was built by
+          # the board archive list but never linked: build-xnu-4k-baseline.sh only
+          # adds -Wl,-force_load when XNU_NATIVE_KEYSTORE=1, and this workflow calls
+          # ./unixnu build kernel without that env, so native_keyevents_allocate
+          # stayed an undefined weak symbol.
+          XNU_NATIVE_KEYSTORE: 1
         run: |
           args=()
           if [ -n "$IPSW_URL" ]; then args+=(--ipsw "$IPSW_URL"); fi
