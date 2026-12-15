@@ -244,6 +244,25 @@ jobs:
           sed -i '' 's/owned_memory_size = "0x100000000"/owned_memory_size = "0x80000000"/' device/board.toml
           grep -q '"cpus=8", "sheng-smp=1"' device/board.toml
           grep -q 'owned_memory_size = "0x80000000"' device/board.toml
+          # H149: publish the offline AppleKeyStore state service and turn on its
+          # "unlocked, no passcode" answers (sheng-aks=1).  Drop two probe-only
+          # arguments so kernel_args stays well below the 1024-byte boot_args cap
+          # after DarwinBoot appends zap-base=0x... (45 entries -> 45 entries).
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('device/board.toml')
+          s = p.read_text()
+          old = '  "sheng-aks-publish=1",\n'
+          if old not in s:
+              raise SystemExit('H149: sheng-aks-publish entry missing in device/board.toml')
+          if '"sheng-aks=1"' not in s:
+              s = s.replace(old, old + '  "sheng-aks=1",\n', 1)
+          for drop in ('  "h109-tick=0",\n', '  "max_task_pmem=0",\n'):
+              s = s.replace(drop, '', 1)
+          p.write_text(s)
+          assert '"sheng-aks=1"' in s and '"h109-tick=0"' not in s and '"max_task_pmem=0"' not in s
+          print('H149 boot args: sheng-aks=1 added, h109-tick/max_task_pmem dropped')
+          PY
           ./unixnu fetch xnu libplatform libdispatch AvailabilityVersions libpthread \
                           corecrypto-2023 IOStorageFamily -D "$UNIXNU_DEVICE"
 
@@ -415,6 +434,131 @@ jobs:
           print('build-time touch patch:', '; '.join(done))
           if not any('H148' in Path(d.split(':')[0]).read_text() for d in done):
               raise SystemExit('build-time touch patch: synthetic-button injection missing')
+          PY
+
+          # H149: with log_probe=false the kernel links the NativeUfs runtime
+          # archive (NativeUfsWarm.cpp), not NativeUfsProbe, so nothing ever
+          # called native_keyevents_allocate().  keybagd and SpringBoard then
+          # found no AppleKeyStore service and SpringBoard locked itself behind
+          # "Enter Passcode".  Publish the offline state service once, ~40 s
+          # after the persistent log opens (after launchd exists, before
+          # keybagd/SpringBoard query it), attached to the verified UFS node
+          # provider.  Also keep the device state's sls field at 0 (unlocked),
+          # as the service's own header comment and the sweet reference do,
+          # and log the user client's opens/selectors so the next boot proves
+          # who talked to it.
+          python3 - <<'PY'
+          from pathlib import Path
+
+          AK_OLD_DECL = 'bool NativeUfs::start(IOService *provider){\n // Refuse before any queue/DMA operation if original runtime storage ABI differs.'
+          AK_NEW_DECL = '''extern "C" IOService *native_keyevents_allocate(void) __attribute__((weak_import));
+          static IOService *gAksParent=nullptr;
+          static bool gAksPublishDone=false;
+          static void nativePublishKeystore(void){
+           if(gAksPublishDone)return;
+           static int wanted=-1;
+           if(wanted<0){int value=0;wanted=PE_parse_boot_argn("sheng-aks-publish",&value,sizeof value)&&value?1:0;IOLog("NATIVE_AKS: gate=%d\\n",wanted);}
+           if(!wanted){gAksPublishDone=true;return;}
+           if(!native_keyevents_allocate){IOLog("NATIVE_AKS: driver not linked\\n");gAksPublishDone=true;return;}
+           IOService *parent=gAksParent;
+           if(!parent){IOLog("NATIVE_AKS: no parent\\n");return;}
+           IOService *keystore=native_keyevents_allocate();
+           if(keystore&&keystore->init()&&keystore->attach(parent)){
+            keystore->start(parent);
+            gAksPublishDone=true;
+            IOLog("NATIVE_AKS: AppleKeyStore published parent=%s\\n",parent->getName()?parent->getName():"-");
+           }else{
+            if(keystore)keystore->release();
+            gAksPublishDone=true;
+            IOLog("NATIVE_AKS: publish failed\\n");
+           }
+          }
+          bool NativeUfs::start(IOService *provider){
+           // Refuse before any queue/DMA operation if original runtime storage ABI differs.'''
+          AK_OLD_PARENT = ' if(!hasUfshc||!profile||profile->getLength()!=4||*(const UInt32*)profile->getBytesNoCopy()!=1){IOLog("P8 UFS refused: missing verified MSM8998 profile\\n");return false;}\n // All bases/offsets sourced from captured cheeseburger FDT and OnePlus e34b770.'
+          AK_NEW_PARENT = ' if(!hasUfshc||!profile||profile->getLength()!=4||*(const UInt32*)profile->getBytesNoCopy()!=1){IOLog("P8 UFS refused: missing verified MSM8998 profile\\n");return false;}\n if(!gAksParent)gAksParent=provider;\n // All bases/offsets sourced from captured cheeseburger FDT and OnePlus e34b770.'
+          AK_OLD_LOOP = '  for (;;) {\n    const uint64_t up = (mach_absolute_time () - gCbBootId) / 19200000ULL;\n    IOSleep (up < 120 ? 20000 : 20000);\n    cbLogFlush (first, blocks);\n  }'
+          AK_NEW_LOOP = '  for (;;) {\n    const uint64_t up = (mach_absolute_time () - gCbBootId) / 19200000ULL;\n    if (up >= 30) nativePublishKeystore ();\n    IOSleep (up < 120 ? 20000 : 20000);\n    cbLogFlush (first, blocks);\n  }'
+          ak_applied = []
+          for name in ('device/scripts/NativeUfsWarm.cpp', 'scripts/NativeUfsWarm.cpp',
+                       'out/cheeseburger/tree/scripts/NativeUfsWarm.cpp'):
+              p = Path(name)
+              if not p.is_file():
+                  continue
+              s = p.read_text()
+              if 'nativePublishKeystore' in s:
+                  ak_applied.append(name + ':already')
+                  continue
+              if AK_OLD_DECL not in s or AK_OLD_PARENT not in s or AK_OLD_LOOP not in s:
+                  raise SystemExit(f'H149 AKS runtime patch: context missing in {name}')
+              s = s.replace(AK_OLD_DECL, AK_NEW_DECL, 1)
+              s = s.replace(AK_OLD_PARENT, AK_NEW_PARENT, 1)
+              s = s.replace(AK_OLD_LOOP, AK_NEW_LOOP, 1)
+              p.write_text(s)
+              ak_applied.append(name)
+          if not ak_applied:
+              raise SystemExit('H149 AKS runtime patch: no NativeUfsWarm.cpp candidate found')
+          print('H149 AKS runtime patch:', '; '.join(ak_applied))
+
+          KS_OLD_STATE = 'native_aks_encode_state(der, sizeof der, native_aks_lock_state())'
+          KS_NEW_STATE = 'native_aks_encode_state(der, sizeof der, 0)'
+          KS_OLD_CALL = '''extern "C" void
+          native_aks_call(uint32_t selector, int32_t result)
+          {
+              (void)selector;
+              (void)result;
+          }
+
+          extern "C" void
+          native_aks_opened(void)
+          {
+          }
+
+          extern "C" void
+          native_keyevents_open_refused(void)
+          {
+          }'''
+          KS_NEW_CALL = '''extern "C" void
+          native_aks_call(uint32_t selector, int32_t result)
+          {
+              static unsigned logged;
+              if (logged < 48) {
+                  logged++;
+                  IOLog("NATIVE_AKS: sel=%u rc=%x\\n", selector, (unsigned)result);
+              }
+          }
+
+          extern "C" void
+          native_aks_opened(void)
+          {
+              IOLog("NATIVE_AKS: userclient opened\\n");
+          }
+
+          extern "C" void
+          native_keyevents_open_refused(void)
+          {
+              IOLog("NATIVE_AKS: open refused (sheng-aks off)\\n");
+          }'''
+          ks_applied = []
+          for name in ('drivers/NativeKeyStoreEvents/NativeKeyStoreEvents.cpp',
+                       'device/drivers/NativeKeyStoreEvents/NativeKeyStoreEvents.cpp',
+                       'out/cheeseburger/tree/drivers/NativeKeyStoreEvents/NativeKeyStoreEvents.cpp'):
+              p = Path(name)
+              if not p.is_file():
+                  continue
+              s = p.read_text()
+              if 'NATIVE_AKS: userclient opened' in s:
+                  ks_applied.append(name + ':already')
+                  continue
+              if KS_OLD_STATE not in s or KS_OLD_CALL not in s:
+                  raise SystemExit(f'H149 AKS keystore patch: context missing in {name}')
+              s = s.replace(KS_OLD_STATE, KS_NEW_STATE, 1)
+              s = s.replace(KS_OLD_CALL, KS_NEW_CALL, 1)
+              p.write_text(s)
+              ks_applied.append(name)
+          if not ks_applied:
+              raise SystemExit('H149 AKS keystore patch: NativeKeyStoreEvents.cpp not found')
+          print('H149 AKS keystore patch:', '; '.join(ks_applied))
           PY
 
           # Weak fallbacks for the optional legacy display kit referenced by
