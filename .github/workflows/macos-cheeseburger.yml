@@ -578,9 +578,9 @@ jobs:
               raise SystemExit('build-time touch patch: synthetic-button injection missing')
           PY
 
-          # H151: GPU 2D-blit present.  CP_BLIT copies the IOSurface (SMMU-mapped
-          # pages) into one of two 64-byte aligned panel buffers in RAM; MDP then
-          # flips scanout to it.  Any failure falls back to the existing CPU copy.
+          # H152: GPU 2D-blit present into the firmware GOP (same address,
+          # widened 64-byte aligned stride) then MDP stride latch; the CPU
+          # copy remains the fallback. Any failure falls back automatically.
           python3 - <<'PY'
           from pathlib import Path
 
@@ -590,9 +590,7 @@ jobs:
                   return 'already'
               applied = []
               old = 'constexpr uint64_t kBigIbIova = 0x3000000ULL;\nconstexpr size_t   kBigIbBytes = 0x100000;\n'
-              new = old + '''constexpr uint64_t kPanelIova0 = 0xEA000000ULL;
-          constexpr uint64_t kPanelIova1 = 0xEB000000ULL;
-          constexpr uint64_t kSrcIovaBase = 0x40000000ULL;
+              new = old + '''constexpr uint64_t kSrcIovaBase = 0x40000000ULL;
           constexpr uint64_t kSrcIovaStride = 0x01000000ULL;
           constexpr unsigned kSrcSlots = 4;
           constexpr unsigned kSrcMaxPages = 2064;
@@ -608,10 +606,9 @@ jobs:
               bool valid;
               uint64_t pa[kSrcMaxPages];
           };
-          static Alloc *gPanel[2] = { nullptr, nullptr };
           static bool gPanelOk = false;
           static uint32_t gPanelStride = 0, gPanelW = 0, gPanelH = 0, gPanelBytes = 0;
-          static unsigned gPanelFront = 0, gGpuPresentOk = 0, gGpuPresentFail = 0;
+          static unsigned gGpuPresentOk = 0, gGpuPresentFail = 0;
           static GpuSrcSlot gSrcSlots[kSrcSlots];
           static unsigned gSrcNext = 0;
           static ArmSmmu4KRange gStaticRanges[64];
@@ -642,31 +639,36 @@ jobs:
                   return c.fail(4, "smmu build");
           '''
               new = '''    if (!gPanelOk) {
+                  /* H152: keep MDP on the firmware GOP address (already fetchable by the
+                   * display path) and only widen its stride to the 64-byte aligned GPU
+                   * pitch. The splash reservation is 36 MiB, so the extra 60 KiB past
+                   * the 1080x1920 4320-stride buffer is still reserved display memory.
+                   * Extend the GPU SMMU GOP mapping to cover the 4352-stride frame. */
                   PE_Video pv = {};
                   PE_current_console(&pv);
                   const unsigned pwidth = (unsigned)pv.v_width, pheight = (unsigned)pv.v_height;
                   const uint32_t pstride = (uint32_t)((pwidth * 4u + 63u) & ~63u);
                   const size_t pbytes = (size_t)pstride * pheight;
-                  Alloc *p0 = new Alloc; Alloc *p1 = new Alloc;
-                  if (p0) { p0->desc = nullptr; p0->cpu = nullptr; p0->phys = 0; p0->bytes = 0; }
-                  if (p1) { p1->desc = nullptr; p1->cpu = nullptr; p1->phys = 0; p1->bytes = 0; }
-                  if (pwidth == 1080 && pheight == 1920 && pbytes <= 0x900000 && p0 && p1 &&
-                      p0->init(pbytes, 0x00000000fffff000ULL) &&
-                      p1->init(pbytes, 0x00000000fffff000ULL)) {
-                      gPanel[0] = p0; gPanel[1] = p1;
-                      cleanDcache(p0->cpu, pbytes); invalidateDcache(p0->cpu, pbytes);
-                      cleanDcache(p1->cpu, pbytes); invalidateDcache(p1->cpu, pbytes);
-                      gPanelStride = pstride; gPanelW = pwidth; gPanelH = pheight;
-                      gPanelBytes = (uint32_t)pbytes; gPanelOk = true;
-                      r[nr++] = { kPanelIova0, p0->phys, pbytes, ArmSmmu4KRead | ArmSmmu4KWrite, 0, 3 };
-                      r[nr++] = { kPanelIova1, p1->phys, pbytes, ArmSmmu4KRead | ArmSmmu4KWrite, 0, 3 };
-                      IOLog("NATIVE_GPU_PRESENT: panels ok pa=%llx/%llx stride=%u bytes=%u\\n",
-                            (unsigned long long)p0->phys, (unsigned long long)p1->phys,
-                            pstride, (unsigned)gPanelBytes);
-                  } else {
-                      IOLog("NATIVE_GPU_PRESENT: panel alloc failed %ux%u stride=%u bytes=%u\\n",
-                            pwidth, pheight, pstride, (unsigned)pbytes);
+                  if (gGopValid && pwidth == 1080 && pheight == 1920 && pstride == 4352 &&
+                      pbytes <= 0x800000 && gGopOff == 0 && gGopStride == 4320) {
+                      bool found = false;
+                      for (size_t i = 0; i < nr; ++i) {
+                          if (r[i].iova == kGopIova) {
+                              if (r[i].bytes < pbytes) r[i].bytes = pbytes;
+                              found = true;
+                              break;
+                          }
+                      }
+                      if (found) {
+                          gPanelStride = pstride; gPanelW = pwidth; gPanelH = pheight;
+                          gPanelBytes = (uint32_t)pbytes; gPanelOk = true;
+                          IOLog("NATIVE_GPU_PRESENT: gop stride ok pa=%llx stride=%u bytes=%u\\n",
+                                (unsigned long long)(gGopPhys + gGopOff), pstride, (unsigned)gPanelBytes);
+                      }
                   }
+                  if (!gPanelOk)
+                      IOLog("NATIVE_GPU_PRESENT: gop present unavailable %ux%u stride=%u gop=%d/%u/%u\\n",
+                            pwidth, pheight, pstride, gGopValid, (unsigned)gGopW, (unsigned)gGopStride);
               }
               gStaticCount = nr > 64 ? 64 : nr;
               for (size_t i = 0; i < gStaticCount; ++i) gStaticRanges[i] = r[i];
@@ -675,7 +677,7 @@ jobs:
                   return c.fail(4, "smmu build");
           '''
               assert old in s, 'smmu build anchor missing'
-              s = s.replace(old, new, 1); applied.append('panels')
+              s = s.replace(old, new, 1); applied.append('gop-stride')
 
               start = s.rindex('extern "C" int native_a540_submit_iova(uint64_t iova, unsigned words, uint64_t *fence) {')
               end = s.index('extern "C" int native_a540_wait_fence(', start)
@@ -865,11 +867,6 @@ jobs:
               return native_a540_submit_iova(kBigIbIova, n, fence);
           }
 
-          static inline void h151_invalidate_line(uintptr_t a) {
-              a &= ~(uintptr_t)63;
-              __asm__ volatile("dc ivac, %0" :: "r"(a) : "memory");
-          }
-
           extern "C" int native_a540_gpu_present_ready(void) {
               return (gC3 && gA540EngineUp && gGopValid && gPanelOk && gPanelStride == 4352 &&
                       gPanelW == 1080 && gPanelH == 1920) ? 1 : 0;
@@ -890,22 +887,26 @@ jobs:
               }
               for (uint32_t y = 0; y < height; ++y)
                   cleanDcache((void *)((uintptr_t)srcVa + (uint64_t)y * srcStride), gPanelStride);
-              const unsigned back = gPanelFront ^ 1;
               const uint64_t srcIova = kSrcIovaBase + (uint64_t)slot * kSrcIovaStride;
-              const uint64_t dstIova = back ? kPanelIova1 : kPanelIova0;
+              const uint64_t dstIova = kGopIova + gGopOff;
               uint64_t fence = 0;
               int br = submit_blit2d_packet(c, srcIova, dstIova, gPanelStride, width, height, &fence);
               if (br || native_a540_wait_fence(fence, 300000000ull)) {
                   if (gGpuPresentFail < 4) IOLog("NATIVE_GPU_PRESENT: blit fail submit=%d fence=%llu\\n", br, (unsigned long long)fence);
                   ++gGpuPresentFail; return -4;
               }
+              static IOMemoryMap *dstMap = nullptr;
+              static volatile uint32_t *dst = nullptr;
+              if (!dst) {
+                  IODeviceMemory *dm = IODeviceMemory::withRange(gGopPhys + gGopOff, (IOByteCount)gPanelBytes);
+                  dstMap = dm ? dm->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+                  OSSafeReleaseNULL(dm);
+                  dst = dstMap ? reinterpret_cast<volatile uint32_t *>(dstMap->getVirtualAddress()) : nullptr;
+                  if (!dst) { ++gGpuPresentFail; return -6; }
+              }
               static const uint32_t rows[] = {0, 1, 31, 959, 1918, 1919};
               static const uint32_t cols[] = {0, 1, 100, 539, 540, 1078, 1079};
-              volatile uint32_t *dst = reinterpret_cast<volatile uint32_t *>(gPanel[back]->cpu);
               const uint32_t stride4 = gPanelStride / 4;
-              for (unsigned r = 0; r < sizeof(rows) / sizeof(rows[0]); ++r)
-                  for (unsigned k = 0; k < sizeof(cols) / sizeof(cols[0]); ++k)
-                      h151_invalidate_line(reinterpret_cast<uintptr_t>(&dst[rows[r] * stride4 + cols[k]]));
               __asm__ volatile("dsb sy" ::: "memory");
               unsigned checks = 0, bad = 0, badRow = 0, badX = 0, badGot = 0, badWant = 0;
               const uint8_t *src = reinterpret_cast<const uint8_t *>(srcVa);
@@ -927,11 +928,12 @@ jobs:
                                                 bad, checks, badRow, badX, badGot, badWant);
                   ++gGpuPresentFail; return -5;
               }
-              gPanelFront = back; ++gGpuPresentOk; gGpuPresentFail = 0;
-              *outPa = gPanel[back]->phys; *outStride = gPanelStride;
-              if (gGpuPresentOk <= 4) IOLog("NATIVE_GPU_PRESENT: ok n=%u slot=%u panel=%u fence=%llu src=%llx dst=%llx\\n",
-                                            gGpuPresentOk, slot, back, (unsigned long long)fence,
-                                            (unsigned long long)srcIova, (unsigned long long)dstIova);
+              ++gGpuPresentOk; gGpuPresentFail = 0;
+              *outPa = gGopPhys + gGopOff; *outStride = gPanelStride;
+              if (gGpuPresentOk <= 4) IOLog("NATIVE_GPU_PRESENT: ok n=%u slot=%u fence=%llu src=%llx dst=%llx pa=%llx stride=%u\\n",
+                                            gGpuPresentOk, slot, (unsigned long long)fence,
+                                            (unsigned long long)srcIova, (unsigned long long)dstIova,
+                                            (unsigned long long)*outPa, *outStride);
               return 0;
           }
 
@@ -953,11 +955,12 @@ jobs:
                       static int direct=-1;
                       if(direct<0){unsigned v=1;PE_parse_boot_argn("sheng-fb-direct",&v,sizeof v);direct=v?1:0;}
           '''
-              new = '''        // H151: GPU 2D-blit present into two 64-byte aligned panel buffers, then MDP flip. CPU copy stays as fallback.
+              new = '''        // H152: GPU 2D-blit present into the firmware GOP (same address, widened 64-byte aligned stride), then MDP stride latch. CPU copy stays as fallback.
                   {
                       static int gpuPresentOff=-1;
                       static bool mdpReady=false;
                       static bool gpuScanout=false;
+                      static bool latchProbed=false;
                       static unsigned gpuAttempts=0,gpuFails=0;
                       if(gpuPresentOff<0){unsigned v=1;PE_parse_boot_argn("sheng-fb-gpu-present",&v,sizeof v);gpuPresentOff=(v==0)?1:0;}
                       if(!gpuBypass && !gpuPresentOff && width==1080 && height==1920 && (sourceStride&63)==0 && native_a540_gpu_present_ready()) {
@@ -968,20 +971,27 @@ jobs:
                                   uint64_t panelPa=0;uint32_t panelStride=0;
                                   uint64_t gpuT0;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(gpuT0));
                                   int gprc=native_a540_gpu_present(memory,reinterpret_cast<const void *>(gsrc->getVirtualAddress()),sourceStride,width,height,&panelPa,&panelStride);
-                                  if(gprc==0 && flippath::commit((uint32_t)panelPa,panelStride)) {
-                                      uint64_t gpuT1;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(gpuT1));
-                                      if(gpuAttempts<4)IOLog("NATIVE_GPU_PRESENT: display ok n=%u pa=%llx stride=%u us=%llu\\n",
-                                          gpuAttempts+1,(unsigned long long)panelPa,panelStride,(unsigned long long)((gpuT1-gpuT0)/24));
-                                      ++gpuAttempts;gpuFails=0;gpuScanout=true;
-                                      OSSafeReleaseNULL(gsrc);
-                                      shadowValid=false;transferred=true;
-                                      native_legacy_frame_observed(1,0,0,0,0,0);
-                                      native_legacy_transfer_observed(kIOReturnSuccess,request,length);
-                                      finishTransfer(request);
-                                      return;
+                                  if(gprc==0) {
+                                      if(!latchProbed) {
+                                          latchProbed=true;
+                                          (void)flippath::commit((uint32_t)(panelPa+0x1000u),panelStride);
+                                      }
+                                      if(flippath::commit((uint32_t)panelPa,panelStride)) {
+                                          uint64_t gpuT1;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(gpuT1));
+                                          if(gpuAttempts<4)IOLog("NATIVE_GPU_PRESENT: display ok n=%u pa=%llx stride=%u us=%llu\\n",
+                                              gpuAttempts+1,(unsigned long long)panelPa,panelStride,(unsigned long long)((gpuT1-gpuT0)/24));
+                                          ++gpuAttempts;gpuFails=0;gpuScanout=true;
+                                          OSSafeReleaseNULL(gsrc);
+                                          shadowValid=false;transferred=true;
+                                          native_legacy_frame_observed(1,0,0,0,0,0);
+                                          native_legacy_transfer_observed(kIOReturnSuccess,request,length);
+                                          finishTransfer(request);
+                                          return;
+                                      }
+                                      if(gpuFails<4)IOLog("NATIVE_GPU_PRESENT: mdp commit failed pa=%llx stride=%u\\n",(unsigned long long)panelPa,panelStride);
+                                  } else {
+                                      if(gpuFails<4)IOLog("NATIVE_GPU_PRESENT: gpu rc=%d\\n",gprc);
                                   }
-                                  if(gprc!=0){if(gpuFails<4)IOLog("NATIVE_GPU_PRESENT: gpu rc=%d\\n",gprc);}
-                                  else {if(gpuFails<4)IOLog("NATIVE_GPU_PRESENT: mdp commit failed pa=%llx stride=%u\\n",(unsigned long long)panelPa,panelStride);}
                               }
                           }
                           OSSafeReleaseNULL(gsrc);
@@ -1008,10 +1018,10 @@ jobs:
               if p.is_file():
                   patched.append('disp ' + base + ': ' + patch_display(p))
           if not any(x.startswith('c3 ') for x in patched) or not any(x.startswith('disp ') for x in patched):
-              raise SystemExit('H151 GPU present patch: targets missing')
+              raise SystemExit('H152 GPU present patch: targets missing')
           if not any(': already' in x or '+' in x for x in patched):
-              raise SystemExit('H151 GPU present patch: nothing applied')
-          print('H151 GPU present patch:', '; '.join(patched))
+              raise SystemExit('H152 GPU present patch: nothing applied')
+          print('H152 GPU present patch:', '; '.join(patched))
           PY
 
           # H149: with log_probe=false the kernel links the NativeUfs runtime
