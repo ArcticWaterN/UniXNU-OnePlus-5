@@ -578,6 +578,432 @@ jobs:
               raise SystemExit('build-time touch patch: synthetic-button injection missing')
           PY
 
+          # H151: GPU 2D-blit present.  CP_BLIT copies the IOSurface (SMMU-mapped
+          # pages) into one of two 64-byte aligned panel buffers in RAM; MDP then
+          # flips scanout to it.  Any failure falls back to the existing CPU copy.
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def patch_c3(path):
+              s = path.read_text()
+              if 'native_a540_gpu_present' in s:
+                  return 'already'
+              applied = []
+              old = 'constexpr uint64_t kBigIbIova = 0x3000000ULL;\nconstexpr size_t   kBigIbBytes = 0x100000;\n'
+              new = old + '''constexpr uint64_t kPanelIova0 = 0xEA000000ULL;
+          constexpr uint64_t kPanelIova1 = 0xEB000000ULL;
+          constexpr uint64_t kSrcIovaBase = 0x40000000ULL;
+          constexpr uint64_t kSrcIovaStride = 0x01000000ULL;
+          constexpr unsigned kSrcSlots = 4;
+          constexpr unsigned kSrcMaxPages = 2064;
+          '''
+              assert old in s, 'kBigIb anchor missing'
+              s = s.replace(old, new, 1); applied.append('consts')
+
+              old = 'static GpuWindow gGpu;\n'
+              new = '''struct GpuSrcSlot {
+              const void *key;
+              uint64_t bytes, firstPa, lastPa;
+              uint32_t pages;
+              bool valid;
+              uint64_t pa[kSrcMaxPages];
+          };
+          static Alloc gPanel[2];
+          static bool gPanelOk = false;
+          static uint32_t gPanelStride = 0, gPanelW = 0, gPanelH = 0, gPanelBytes = 0;
+          static unsigned gPanelFront = 0, gGpuPresentOk = 0, gGpuPresentFail = 0;
+          static GpuSrcSlot gSrcSlots[kSrcSlots];
+          static unsigned gSrcNext = 0;
+          static ArmSmmu4KRange gStaticRanges[64];
+          static size_t gStaticCount = 0;
+
+          static GpuWindow gGpu;
+          '''
+              assert old in s, 'gGpu anchor missing'
+              s = s.replace(old, new, 1); applied.append('globals')
+
+              old = 'if (!c->tables.init(0x40000)) { c->put(0xdea00031u); gC3Done = 1; return; }'
+              new = 'if (!c->tables.init(0x100000)) { c->put(0xdea00031u); gC3Done = 1; return; }'
+              assert old in s, 'tables anchor missing'
+              s = s.replace(old, new, 1); applied.append('tables')
+
+              old = '    ArmSmmu4KRange r[8 + kBoSlots];\n'
+              new = '    ArmSmmu4KRange r[12 + kBoSlots];\n'
+              assert old in s, 'range anchor missing'
+              s = s.replace(old, new, 1); applied.append('range')
+
+              old = '''    if (ArmSmmu4KBuild(&c.cfg, r, nr, reinterpret_cast<uint64_t *>(c.tables.cpu),
+                                 c.tables.bytes / 4096, &c.tables_result) != ArmSmmu4KSuccess)
+                  return c.fail(4, "smmu build");
+          '''
+              new = '''    if (!gPanelOk) {
+                  PE_Video pv = {};
+                  PE_current_console(&pv);
+                  const uint32_t pstride = (uint32_t)((pv.v_width * 4u + 63u) & ~63u);
+                  const size_t pbytes = (size_t)pstride * pv.v_height;
+                  if (pv.v_width == 1080 && pv.v_height == 1920 && pbytes <= 0x900000 &&
+                      gPanel[0].init(pbytes, 0x00000000fffff000ULL) &&
+                      gPanel[1].init(pbytes, 0x00000000fffff000ULL)) {
+                      cleanDcache(gPanel[0].cpu, pbytes); invalidateDcache(gPanel[0].cpu, pbytes);
+                      cleanDcache(gPanel[1].cpu, pbytes); invalidateDcache(gPanel[1].cpu, pbytes);
+                      gPanelStride = pstride; gPanelW = pv.v_width; gPanelH = pv.v_height;
+                      gPanelBytes = (uint32_t)pbytes; gPanelOk = true;
+                      r[nr++] = { kPanelIova0, gPanel[0].phys, pbytes, ArmSmmu4KRead | ArmSmmu4KWrite, 0, 3 };
+                      r[nr++] = { kPanelIova1, gPanel[1].phys, pbytes, ArmSmmu4KRead | ArmSmmu4KWrite, 0, 3 };
+                      IOLog("NATIVE_GPU_PRESENT: panels ok pa=%llx/%llx stride=%u bytes=%u\\n",
+                            (unsigned long long)gPanel[0].phys, (unsigned long long)gPanel[1].phys,
+                            pstride, (unsigned)gPanelBytes);
+                  } else {
+                      IOLog("NATIVE_GPU_PRESENT: panel alloc failed %ux%u stride=%u bytes=%u\\n",
+                            pv.v_width, pv.v_height, pstride, (unsigned)pbytes);
+                  }
+              }
+              gStaticCount = nr > 64 ? 64 : nr;
+              for (size_t i = 0; i < gStaticCount; ++i) gStaticRanges[i] = r[i];
+              if (ArmSmmu4KBuild(&c.cfg, r, nr, reinterpret_cast<uint64_t *>(c.tables.cpu),
+                                 c.tables.bytes / 4096, &c.tables_result) != ArmSmmu4KSuccess)
+                  return c.fail(4, "smmu build");
+          '''
+              assert old in s, 'smmu build anchor missing'
+              s = s.replace(old, new, 1); applied.append('panels')
+
+              start = s.index('extern "C" int native_a540_submit_iova(uint64_t iova, unsigned words, uint64_t *fence)')
+              end = s.index('extern "C" int native_a540_wait_fence(', start)
+              newfn = '''extern "C" int native_a540_submit_iova(uint64_t iova, unsigned words, uint64_t *fence) {
+              if (!gC3 || !gA540EngineUp || !fence || !words || words > kBigIbBytes / 4)
+                  return -1;
+              Ctx &c = *gC3;
+              cleanDcache(c.bigIb.cpu, kBigIbBytes);
+              uint32_t *ring = reinterpret_cast<uint32_t *>(c.ring.cpu);
+              const unsigned ringWords = (unsigned)(kRingBytes / 4);
+              const unsigned mask = ringWords - 1;
+              unsigned n = rd(CP_RB_RPTR) & mask;
+              const unsigned packetWords = 11;
+              if (n + packetWords > ringWords) {
+                  while (n < ringWords) ring[n++] = type7(0x10 /*CP_NOP*/, 0);
+                  n = 0;
+              }
+              ring[n++] = type7(0x3f /*CP_INDIRECT_BUFFER_PFE*/, 3);
+              ring[n++] = (uint32_t)iova;
+              ring[n++] = (uint32_t)(iova >> 32);
+              ring[n++] = words;
+              const uint64_t f = ++gA540Fence;
+              ring[n++] = type7(0x46 /*CP_EVENT_WRITE*/, 4);
+              ring[n++] = 4u;                       /* CACHE_FLUSH_TS */
+              ring[n++] = (uint32_t)kRptrIova;
+              ring[n++] = (uint32_t)(kRptrIova >> 32);
+              ring[n++] = (uint32_t)f;
+              ring[n++] = type7(0x12 /*CP_WAIT_MEM_WRITES*/, 0);
+              const unsigned end = n & mask;
+              cleanDcache(ring, kRingBytes);
+              cleanDcache(c.rptr.cpu, kRptrBytes);
+              wr(CP_RB_WPTR, end);
+              bool done = false;
+              for (unsigned ms = 0; ms < 2000; ++ms) {
+                  if ((rd(CP_RB_RPTR) & mask) == end) { done = true; break; }
+                  spinMs(1);
+              }
+              for (unsigned ms = 0; ms < 500 && (rd(RBBM_STATUS_REG) & 0x7eu); ++ms)
+                  spinMs(1);
+              spinMs(20);
+              if (!done)
+                  return -2;
+              *fence = f;
+              return 0;
+          }
+
+          '''
+              s = s[:start] + newfn + s[end:]; applied.append('submit-wrap')
+
+              anchor = 'extern "C" int sheng_a540_c3_run(void (*record)(uint32_t)) {'
+              assert anchor in s, 'c3 run anchor missing'
+              extra = '''static bool smmu_rebuild_sources(Ctx &c) {
+              unsigned active = 0;
+              size_t total = gStaticCount;
+              for (unsigned i = 0; i < kSrcSlots; ++i)
+                  if (gSrcSlots[i].valid) { ++active; total += gSrcSlots[i].pages; }
+              if (!active) return true;
+              static ArmSmmu4KRange *ranges = nullptr;
+              static size_t capacity = 0;
+              if (total > capacity) {
+                  if (ranges) IOFree(ranges, capacity * sizeof(ArmSmmu4KRange));
+                  ranges = static_cast<ArmSmmu4KRange *>(IOMalloc(total * sizeof(ArmSmmu4KRange)));
+                  capacity = ranges ? total : 0;
+                  if (!ranges) return false;
+              }
+              size_t nr = 0;
+              for (size_t i = 0; i < gStaticCount && gStaticRanges[i].iova < kSrcIovaBase; ++i)
+                  ranges[nr++] = gStaticRanges[i];
+              for (unsigned slot = 0; slot < kSrcSlots; ++slot) {
+                  GpuSrcSlot &src = gSrcSlots[slot];
+                  if (!src.valid) continue;
+                  const uint64_t base = kSrcIovaBase + (uint64_t)slot * kSrcIovaStride;
+                  for (uint32_t p = 0; p < src.pages; ++p)
+                      ranges[nr++] = { base + (uint64_t)p * 4096ULL, src.pa[p], 4096, ArmSmmu4KRead, 0, 3 };
+              }
+              for (size_t i = 0; i < gStaticCount; ++i)
+                  if (gStaticRanges[i].iova >= kSrcIovaBase) ranges[nr++] = gStaticRanges[i];
+              ArmSmmu4KResult res = {};
+              ArmSmmu4KStatus st = ArmSmmu4KBuild(&c.cfg, ranges, nr,
+                  reinterpret_cast<uint64_t *>(c.tables.cpu), c.tables.bytes / 4096, &res);
+              if (st != ArmSmmu4KSuccess || res.root_physical != c.tables_result.root_physical) {
+                  IOLog("NATIVE_GPU_PRESENT: smmu rebuild fail st=%u nr=%u root=%llx/%llx\\n",
+                        (unsigned)st, (unsigned)nr, (unsigned long long)res.root_physical,
+                        (unsigned long long)c.tables_result.root_physical);
+                  return false;
+              }
+              c.tables_result = res;
+              cleanDcache(c.tables.cpu, c.tables.bytes);
+              const size_t cb = c.prog.context_offset ? (size_t)c.prog.context_offset : 0x8000;
+              c.io.barrier(c.io.cookie);
+              c.io.write32(c.io.cookie, cb + 0x618, 0);
+              c.io.write32(c.io.cookie, cb + 0x7f0, 0xffffffffu);
+              c.io.barrier(c.io.cookie);
+              for (unsigned i = 0; i < 2000; ++i) {
+                  uint32_t s = 1;
+                  if (c.io.read32(c.io.cookie, cb + 0x7f4, &s) || !(s & 1)) break;
+              }
+              c.io.barrier(c.io.cookie);
+              IOLog("NATIVE_GPU_PRESENT: smmu map ok slots=%u ranges=%u leaves=%u tables=%u\\n",
+                    active, (unsigned)nr, (unsigned)res.leaf_pages, (unsigned)res.table_pages);
+              return true;
+          }
+
+          static int mapSourceSlot(Ctx &c, IOMemoryDescriptor *memory, uint64_t bytes, unsigned *slotOut) {
+              if (!memory || !bytes || (bytes & 4095)) return -1;
+              const uint32_t npages = (uint32_t)(bytes >> 12);
+              if (!npages || npages > kSrcMaxPages) return -1;
+              IOByteCount seg = 0;
+              const uint64_t first = memory->getPhysicalSegment(0, &seg, kIOMemoryMapperNone);
+              const uint64_t last = memory->getPhysicalSegment((IOByteCount)(npages - 1) * 4096, &seg, kIOMemoryMapperNone);
+              if (!first || (first & 4095) || !last || (last & 4095)) return -2;
+              int idx = -1;
+              for (unsigned i = 0; i < kSrcSlots; ++i) {
+                  GpuSrcSlot &s = gSrcSlots[i];
+                  if (s.valid && s.key == (const void *)memory) {
+                      if (s.bytes == bytes && s.firstPa == first && s.lastPa == last) { *slotOut = i; return 0; }
+                      idx = (int)i; break;
+                  }
+              }
+              if (idx < 0) {
+                  for (unsigned i = 0; i < kSrcSlots; ++i)
+                      if (!gSrcSlots[i].valid) { idx = (int)i; break; }
+              }
+              if (idx < 0) idx = (int)(gSrcNext++ % kSrcSlots);
+              GpuSrcSlot &s = gSrcSlots[idx];
+              s.valid = false; s.key = nullptr;
+              for (uint32_t i = 0; i < npages; ++i) {
+                  IOByteCount sseg = 0;
+                  const uint64_t pa = memory->getPhysicalSegment((IOByteCount)i * 4096, &sseg, kIOMemoryMapperNone);
+                  if (!pa || (pa & 4095) || sseg < 4096) {
+                      IOLog("NATIVE_GPU_PRESENT: bad source page %u pa=%llx seg=%llu\\n",
+                            i, (unsigned long long)pa, (unsigned long long)sseg);
+                      return -2;
+                  }
+                  s.pa[i] = pa;
+              }
+              s.pages = npages; s.bytes = bytes; s.firstPa = first; s.lastPa = last;
+              s.key = (const void *)memory; s.valid = true;
+              if (!smmu_rebuild_sources(c)) { s.valid = false; s.key = nullptr; return -3; }
+              *slotOut = (unsigned)idx;
+              return 0;
+          }
+
+          static int submit_blit2d_packet(Ctx &c, uint64_t src, uint64_t dst, uint32_t pitch,
+                                          uint32_t width, uint32_t height, uint64_t *fence) {
+              volatile uint32_t *ib = reinterpret_cast<volatile uint32_t *>(c.bigIb.cpu);
+              unsigned n = 0;
+              #define H151_EMIT(v) do { ib[n++] = (uint32_t)(v); } while (0)
+              H151_EMIT(type4(0x0e91, 5)); H151_EMIT(0); H151_EMIT(0); H151_EMIT(0); H151_EMIT(0); H151_EMIT(0x12);
+              H151_EMIT(type7(0x26, 0));
+              H151_EMIT(type4(0x0e141, 1)); H151_EMIT(0x8);
+              H151_EMIT(type4(0x2100, 1)); H151_EMIT(0x86000000);
+              H151_EMIT(type4(0x2180, 1)); H151_EMIT(0x86000000);
+              H151_EMIT(type4(0x2184, 1)); H151_EMIT(0x9);
+              H151_EMIT(type4(0x0e140, 1)); H151_EMIT(1u << 17);
+              H151_EMIT(type4(0x0cc6, 1)); H151_EMIT(0x4);
+              H151_EMIT(type4(0x0ec2, 1)); H151_EMIT(0xc);
+              H151_EMIT(type4(0x0f02, 1)); H151_EMIT(0x344);
+              H151_EMIT(type4(0x0e06, 1)); H151_EMIT(0x2);
+              H151_EMIT(type4(0xe000, 1)); H151_EMIT(0x181);
+              H151_EMIT(type7(0x6c, 1)); H151_EMIT(5);
+              H151_EMIT(type4(0x2107, 9));
+              H151_EMIT(0x30);
+              H151_EMIT((uint32_t)src); H151_EMIT((uint32_t)(src >> 32));
+              H151_EMIT((pitch >> 6) | (((pitch * height) >> 6) << 16));
+              H151_EMIT(0); H151_EMIT(0); H151_EMIT(0); H151_EMIT(0); H151_EMIT(0);
+              H151_EMIT(type4(0x2181, 1)); H151_EMIT(0x30);
+              H151_EMIT(type4(0x2110, 9));
+              H151_EMIT(0x30);
+              H151_EMIT((uint32_t)dst); H151_EMIT((uint32_t)(dst >> 32));
+              H151_EMIT((pitch >> 6) | (((pitch * height) >> 6) << 16));
+              H151_EMIT(0); H151_EMIT(0); H151_EMIT(0); H151_EMIT(0); H151_EMIT(0);
+              H151_EMIT(type4(0x2182, 1)); H151_EMIT(0x30);
+              H151_EMIT(type7(0x2c, 5));
+              H151_EMIT(1);
+              H151_EMIT(0);
+              H151_EMIT((width - 1) | ((height - 1) << 16));
+              H151_EMIT(0);
+              H151_EMIT((width - 1) | ((height - 1) << 16));
+              H151_EMIT(type7(0x6c, 1)); H151_EMIT(8);
+              H151_EMIT(type7(0x26, 0));
+              const uint64_t evaddr = kRptrIova + 0x100;
+              H151_EMIT(type7(0x46, 4)); H151_EMIT(0x1d); H151_EMIT((uint32_t)evaddr); H151_EMIT((uint32_t)(evaddr >> 32)); H151_EMIT(0);
+              H151_EMIT(type7(0x46, 4)); H151_EMIT(0x04); H151_EMIT((uint32_t)evaddr); H151_EMIT((uint32_t)(evaddr >> 32)); H151_EMIT(0x15100001u);
+              H151_EMIT(type7(0x26, 0));
+              #undef H151_EMIT
+              return native_a540_submit_iova(kBigIbIova, n, fence);
+          }
+
+          static inline void h151_invalidate_line(uintptr_t a) {
+              a &= ~(uintptr_t)63;
+              __asm__ volatile("dc ivac, %0" :: "r"(a) : "memory");
+          }
+
+          extern "C" int native_a540_gpu_present_ready(void) {
+              return (gC3 && gA540EngineUp && gGopValid && gPanelOk && gPanelStride == 4352 &&
+                      gPanelW == 1080 && gPanelH == 1920) ? 1 : 0;
+          }
+
+          extern "C" int native_a540_gpu_present(IOMemoryDescriptor *memory, const void *srcVa,
+                                                 uint64_t srcStride, uint32_t width, uint32_t height,
+                                                 uint64_t *outPa, uint32_t *outStride) {
+              if (!native_a540_gpu_present_ready() || !memory || !srcVa || !outPa || !outStride) return -1;
+              if (width != gPanelW || height != gPanelH || srcStride != gPanelStride) return -2;
+              Ctx &c = *gC3;
+              unsigned slot = 0;
+              const uint64_t need = srcStride * height;
+              int mr = mapSourceSlot(c, memory, need, &slot);
+              if (mr) {
+                  if (gGpuPresentFail < 4) IOLog("NATIVE_GPU_PRESENT: map fail rc=%d need=%llu\\n", mr, (unsigned long long)need);
+                  ++gGpuPresentFail; return -3;
+              }
+              for (uint32_t y = 0; y < height; ++y)
+                  cleanDcache((void *)((uintptr_t)srcVa + (uint64_t)y * srcStride), gPanelStride);
+              const unsigned back = gPanelFront ^ 1;
+              const uint64_t srcIova = kSrcIovaBase + (uint64_t)slot * kSrcIovaStride;
+              const uint64_t dstIova = back ? kPanelIova1 : kPanelIova0;
+              uint64_t fence = 0;
+              int br = submit_blit2d_packet(c, srcIova, dstIova, gPanelStride, width, height, &fence);
+              if (br || native_a540_wait_fence(fence, 300000000ull)) {
+                  if (gGpuPresentFail < 4) IOLog("NATIVE_GPU_PRESENT: blit fail submit=%d fence=%llu\\n", br, (unsigned long long)fence);
+                  ++gGpuPresentFail; return -4;
+              }
+              static const uint32_t rows[] = {0, 1, 31, 959, 1918, 1919};
+              static const uint32_t cols[] = {0, 1, 100, 539, 540, 1078, 1079};
+              volatile uint32_t *dst = reinterpret_cast<volatile uint32_t *>(gPanel[back].cpu);
+              const uint32_t stride4 = gPanelStride / 4;
+              for (unsigned r = 0; r < sizeof(rows) / sizeof(rows[0]); ++r)
+                  for (unsigned k = 0; k < sizeof(cols) / sizeof(cols[0]); ++k)
+                      h151_invalidate_line(reinterpret_cast<uintptr_t>(&dst[rows[r] * stride4 + cols[k]]));
+              __asm__ volatile("dsb sy" ::: "memory");
+              unsigned checks = 0, bad = 0, badRow = 0, badX = 0, badGot = 0, badWant = 0;
+              const uint8_t *src = reinterpret_cast<const uint8_t *>(srcVa);
+              for (unsigned r = 0; r < sizeof(rows) / sizeof(rows[0]); ++r) {
+                  for (unsigned k = 0; k < sizeof(cols) / sizeof(cols[0]); ++k) {
+                      const uint32_t y = rows[r], x = cols[k];
+                      uint32_t want = 0;
+                      __builtin_memcpy(&want, src + (uint64_t)y * srcStride + (uint64_t)x * 4, 4);
+                      const uint32_t got = dst[(uint64_t)y * stride4 + x];
+                      ++checks;
+                      if (got != want) {
+                          if (!bad) { badRow = y; badX = x; badGot = got; badWant = want; }
+                          ++bad;
+                      }
+                  }
+              }
+              if (bad) {
+                  if (gGpuPresentFail < 4) IOLog("NATIVE_GPU_PRESENT: check bad=%u/%u first=%u,%u got=%08x want=%08x\\n",
+                                                bad, checks, badRow, badX, badGot, badWant);
+                  ++gGpuPresentFail; return -5;
+              }
+              gPanelFront = back; ++gGpuPresentOk; gGpuPresentFail = 0;
+              *outPa = gPanel[back].phys; *outStride = gPanelStride;
+              if (gGpuPresentOk <= 4) IOLog("NATIVE_GPU_PRESENT: ok n=%u slot=%u panel=%u fence=%llu src=%llx dst=%llx\\n",
+                                            gGpuPresentOk, slot, back, (unsigned long long)fence,
+                                            (unsigned long long)srcIova, (unsigned long long)dstIova);
+              return 0;
+          }
+
+          '''
+              s = s.replace(anchor, extra + anchor, 1); applied.append('present')
+              path.write_text(s)
+              return '+'.join(applied)
+
+          def patch_display(path):
+              s = path.read_text()
+              if 'native_a540_gpu_present' in s:
+                  return 'already'
+              applied = []
+              old = 'extern "C" bool native_legacy_gpu_offer(void *display,IOMemoryDescriptor *,uint64_t stride,uint32_t width,uint32_t height);\n'
+              new = old + 'extern "C" int native_a540_gpu_present(IOMemoryDescriptor *,const void *,uint64_t,uint32_t,uint32_t,uint64_t *,uint32_t *);\nextern "C" int native_a540_gpu_present_ready(void);\n'
+              assert old in s, 'offer decl missing'
+              s = s.replace(old, new, 1); applied.append('decl')
+              old = '''        {
+                      static int direct=-1;
+                      if(direct<0){unsigned v=1;PE_parse_boot_argn("sheng-fb-direct",&v,sizeof v);direct=v?1:0;}
+          '''
+              new = '''        // H151: GPU 2D-blit present into two 64-byte aligned panel buffers, then MDP flip. CPU copy stays as fallback.
+                  {
+                      static int gpuPresentOff=-1;
+                      static bool mdpReady=false;
+                      static bool gpuScanout=false;
+                      static unsigned gpuAttempts=0,gpuFails=0;
+                      if(gpuPresentOff<0){unsigned v=1;PE_parse_boot_argn("sheng-fb-gpu-present",&v,sizeof v);gpuPresentOff=(v==0)?1:0;}
+                      if(!gpuBypass && !gpuPresentOff && width==1080 && height==1920 && (sourceStride&63)==0 && native_a540_gpu_present_ready()) {
+                          IOMemoryMap *gsrc=memory->map(kIOMapAnywhere|kIOMapReadOnly);
+                          if(gsrc && gsrc->getVirtualAddress() && gsrc->getLength()>=allocation) {
+                              if(!mdpReady){mdpReady=flippath::prepare(video.v_baseAddr);if(!mdpReady)IOLog("NATIVE_GPU_PRESENT: mdp prepare failed\\n");}
+                              if(mdpReady) {
+                                  uint64_t panelPa=0;uint32_t panelStride=0;
+                                  uint64_t gpuT0;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(gpuT0));
+                                  int gprc=native_a540_gpu_present(memory,reinterpret_cast<const void *>(gsrc->getVirtualAddress()),sourceStride,width,height,&panelPa,&panelStride);
+                                  if(gprc==0 && flippath::commit((uint32_t)panelPa,panelStride)) {
+                                      uint64_t gpuT1;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(gpuT1));
+                                      if(gpuAttempts<4)IOLog("NATIVE_GPU_PRESENT: display ok n=%u pa=%llx stride=%u us=%llu\\n",
+                                          gpuAttempts+1,(unsigned long long)panelPa,panelStride,(unsigned long long)((gpuT1-gpuT0)/24));
+                                      ++gpuAttempts;gpuFails=0;gpuScanout=true;
+                                      OSSafeReleaseNULL(gsrc);
+                                      shadowValid=false;transferred=true;
+                                      native_legacy_frame_observed(1,0,0,0,0,0);
+                                      native_legacy_transfer_observed(kIOReturnSuccess,request,length);
+                                      finishTransfer(request);
+                                      return;
+                                  }
+                                  if(gprc!=0){if(gpuFails<4)IOLog("NATIVE_GPU_PRESENT: gpu rc=%d\\n",gprc);}
+                                  else {if(gpuFails<4)IOLog("NATIVE_GPU_PRESENT: mdp commit failed pa=%llx stride=%u\\n",(unsigned long long)panelPa,panelStride);}
+                              }
+                          }
+                          OSSafeReleaseNULL(gsrc);
+                          if(gpuFails++>=3)gpuPresentOff=1;
+                          if(gpuScanout){flippath::restore(flippath::gopAddr,flippath::gopStride);gpuScanout=false;}
+                      }
+                  }
+                  {
+                      static int direct=-1;
+                      if(direct<0){unsigned v=1;PE_parse_boot_argn("sheng-fb-direct",&v,sizeof v);direct=v?1:0;}
+          '''
+              assert old in s, 'direct anchor missing'
+              s = s.replace(old, new, 1); applied.append('hook')
+              path.write_text(s)
+              return '+'.join(applied)
+
+
+          patched = []
+          for base in ('device/drivers/NativeMobileDisplay', 'drivers/NativeMobileDisplay', 'out/cheeseburger/tree/drivers/NativeMobileDisplay'):
+              p = Path(base) / 'NativeA540C3.cpp'
+              if p.is_file():
+                  patched.append('c3 ' + base + ': ' + patch_c3(p))
+              p = Path(base) / 'NativeLegacyDisplay.cpp'
+              if p.is_file():
+                  patched.append('disp ' + base + ': ' + patch_display(p))
+          if not any(x.startswith('c3 ') for x in patched) or not any(x.startswith('disp ') for x in patched):
+              raise SystemExit('H151 GPU present patch: targets missing')
+          if not any(': already' in x or '+' in x for x in patched):
+              raise SystemExit('H151 GPU present patch: nothing applied')
+          print('H151 GPU present patch:', '; '.join(patched))
+          PY
+
           # H149: with log_probe=false the kernel links the NativeUfs runtime
           # archive (NativeUfsWarm.cpp), not NativeUfsProbe, so nothing ever
           # called native_keyevents_allocate().  keybagd and SpringBoard then
