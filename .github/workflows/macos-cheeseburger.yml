@@ -608,7 +608,7 @@ jobs:
               bool valid;
               uint64_t pa[kSrcMaxPages];
           };
-          static Alloc gPanel[2];
+          static Alloc *gPanel[2] = { nullptr, nullptr };
           static bool gPanelOk = false;
           static uint32_t gPanelStride = 0, gPanelW = 0, gPanelH = 0, gPanelBytes = 0;
           static unsigned gPanelFront = 0, gGpuPresentOk = 0, gGpuPresentFail = 0;
@@ -647,17 +647,21 @@ jobs:
                   const unsigned pwidth = (unsigned)pv.v_width, pheight = (unsigned)pv.v_height;
                   const uint32_t pstride = (uint32_t)((pwidth * 4u + 63u) & ~63u);
                   const size_t pbytes = (size_t)pstride * pheight;
-                  if (pwidth == 1080 && pheight == 1920 && pbytes <= 0x900000 &&
-                      gPanel[0].init(pbytes, 0x00000000fffff000ULL) &&
-                      gPanel[1].init(pbytes, 0x00000000fffff000ULL)) {
-                      cleanDcache(gPanel[0].cpu, pbytes); invalidateDcache(gPanel[0].cpu, pbytes);
-                      cleanDcache(gPanel[1].cpu, pbytes); invalidateDcache(gPanel[1].cpu, pbytes);
+                  Alloc *p0 = new Alloc; Alloc *p1 = new Alloc;
+                  if (p0) { p0->desc = nullptr; p0->cpu = nullptr; p0->phys = 0; p0->bytes = 0; }
+                  if (p1) { p1->desc = nullptr; p1->cpu = nullptr; p1->phys = 0; p1->bytes = 0; }
+                  if (pwidth == 1080 && pheight == 1920 && pbytes <= 0x900000 && p0 && p1 &&
+                      p0->init(pbytes, 0x00000000fffff000ULL) &&
+                      p1->init(pbytes, 0x00000000fffff000ULL)) {
+                      gPanel[0] = p0; gPanel[1] = p1;
+                      cleanDcache(p0->cpu, pbytes); invalidateDcache(p0->cpu, pbytes);
+                      cleanDcache(p1->cpu, pbytes); invalidateDcache(p1->cpu, pbytes);
                       gPanelStride = pstride; gPanelW = pwidth; gPanelH = pheight;
                       gPanelBytes = (uint32_t)pbytes; gPanelOk = true;
-                      r[nr++] = { kPanelIova0, gPanel[0].phys, pbytes, ArmSmmu4KRead | ArmSmmu4KWrite, 0, 3 };
-                      r[nr++] = { kPanelIova1, gPanel[1].phys, pbytes, ArmSmmu4KRead | ArmSmmu4KWrite, 0, 3 };
+                      r[nr++] = { kPanelIova0, p0->phys, pbytes, ArmSmmu4KRead | ArmSmmu4KWrite, 0, 3 };
+                      r[nr++] = { kPanelIova1, p1->phys, pbytes, ArmSmmu4KRead | ArmSmmu4KWrite, 0, 3 };
                       IOLog("NATIVE_GPU_PRESENT: panels ok pa=%llx/%llx stride=%u bytes=%u\\n",
-                            (unsigned long long)gPanel[0].phys, (unsigned long long)gPanel[1].phys,
+                            (unsigned long long)p0->phys, (unsigned long long)p1->phys,
                             pstride, (unsigned)gPanelBytes);
                   } else {
                       IOLog("NATIVE_GPU_PRESENT: panel alloc failed %ux%u stride=%u bytes=%u\\n",
@@ -897,7 +901,7 @@ jobs:
               }
               static const uint32_t rows[] = {0, 1, 31, 959, 1918, 1919};
               static const uint32_t cols[] = {0, 1, 100, 539, 540, 1078, 1079};
-              volatile uint32_t *dst = reinterpret_cast<volatile uint32_t *>(gPanel[back].cpu);
+              volatile uint32_t *dst = reinterpret_cast<volatile uint32_t *>(gPanel[back]->cpu);
               const uint32_t stride4 = gPanelStride / 4;
               for (unsigned r = 0; r < sizeof(rows) / sizeof(rows[0]); ++r)
                   for (unsigned k = 0; k < sizeof(cols) / sizeof(cols[0]); ++k)
@@ -924,7 +928,7 @@ jobs:
                   ++gGpuPresentFail; return -5;
               }
               gPanelFront = back; ++gGpuPresentOk; gGpuPresentFail = 0;
-              *outPa = gPanel[back].phys; *outStride = gPanelStride;
+              *outPa = gPanel[back]->phys; *outStride = gPanelStride;
               if (gGpuPresentOk <= 4) IOLog("NATIVE_GPU_PRESENT: ok n=%u slot=%u panel=%u fence=%llu src=%llx dst=%llx\\n",
                                             gGpuPresentOk, slot, back, (unsigned long long)fence,
                                             (unsigned long long)srcIova, (unsigned long long)dstIova);
