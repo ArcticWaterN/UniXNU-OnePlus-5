@@ -107,8 +107,19 @@ jobs:
             sleep 20
           done
           brew list cmake ninja unifdef >/dev/null
-          curl -fL --retry 5 --retry-delay 5 -o "$RUNNER_TEMP/mtools.tar.gz" \
-            https://mirrors.kernel.org/gnu/mtools/mtools-4.0.50.tar.gz
+          # H149c: the runner's TLS path occasionally resets (curl 35); plain
+          # --retry does not retry that without --retry-all-errors.
+          for attempt in 1 2 3 4 5; do
+            if curl -fL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 \
+                -o "$RUNNER_TEMP/mtools.tar.gz" \
+                https://mirrors.kernel.org/gnu/mtools/mtools-4.0.50.tar.gz && \
+               tar -tzf "$RUNNER_TEMP/mtools.tar.gz" >/dev/null 2>&1; then
+              break
+            fi
+            echo "mtools download failed (attempt $attempt); retrying..." >&2
+            sleep 15
+          done
+          tar -tzf "$RUNNER_TEMP/mtools.tar.gz" >/dev/null
           tar -xzf "$RUNNER_TEMP/mtools.tar.gz" -C "$RUNNER_TEMP"
           ( cd "$RUNNER_TEMP/mtools-4.0.50" \
             && ./configure --disable-nls --prefix="$RUNNER_TEMP/mtools" \
@@ -123,8 +134,17 @@ jobs:
           # Homebrew no longer ships Intel bottles for LLVM 20+. conda-forge
           # still builds osx-64 LLVM 20, so fetch just its tools. dtc rides
           # along so fdtput/fdtget never need Homebrew's libyaml source build.
-          curl -fL --retry 3 https://micro.mamba.pm/api/micromamba/osx-64/latest \
-            -o "$RUNNER_TEMP/micromamba.tar.bz2"
+          for attempt in 1 2 3 4 5; do
+            if curl -fL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 \
+                https://micro.mamba.pm/api/micromamba/osx-64/latest \
+                -o "$RUNNER_TEMP/micromamba.tar.bz2" && \
+               tar -tjf "$RUNNER_TEMP/micromamba.tar.bz2" >/dev/null 2>&1; then
+              break
+            fi
+            echo "micromamba download failed (attempt $attempt); retrying..." >&2
+            sleep 15
+          done
+          tar -tjf "$RUNNER_TEMP/micromamba.tar.bz2" >/dev/null
           tar -xjf "$RUNNER_TEMP/micromamba.tar.bz2" -C "$RUNNER_TEMP" bin/micromamba
           export MAMBA_ROOT_PREFIX="$RUNNER_TEMP/mamba"
           "$RUNNER_TEMP/bin/micromamba" create -y --no-rc \
