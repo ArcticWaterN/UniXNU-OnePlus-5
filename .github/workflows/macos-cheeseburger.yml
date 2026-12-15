@@ -947,6 +947,51 @@ jobs:
               if 'native_a540_gpu_present' in s:
                   return 'already'
               applied = []
+              old = '''static void restore(uint32_t addr,uint32_t stride){
+           wr(pipeOff+0x14,addr);wr(pipeOff+0x24,stride);
+           if(ctl>=0){uint32_t b=0x2000+0x200u*unsigned(ctl);wr(b+0x18,pipeBit|0x40u);wr(b+0x1c,1);}
+          }
+          static bool commit(uint32_t addr,uint32_t stride){
+           uint32_t mask=pipeBit|0x40u;           // pipe + LM0
+           if(ctl<0){
+            for(int c=0;c<5;++c){uint32_t b=0x2000+0x200u*unsigned(c);
+             wr(pipeOff+0x14,addr);wr(pipeOff+0x24,stride);wr(b+0x18,mask);wr(b+0x1c,1);
+             for(unsigned i=0;i<20;++i){IODelay(1000);if(rd(pipeOff+0xa4)==addr){ctl=c;return true;}}
+            }
+            restore(gopAddr,gopStride);return false;
+           }
+           uint32_t b=0x2000+0x200u*unsigned(ctl);
+           wr(pipeOff+0x14,addr);wr(pipeOff+0x24,stride);wr(b+0x18,mask);wr(b+0x1c,1);
+           for(unsigned i=0;i<20;++i){IODelay(1000);if(rd(pipeOff+0xa4)==addr)return true;}
+           restore(gopAddr,gopStride);return false;
+          }
+          '''
+              new = '''static unsigned gFlipLogs;
+          static void restore(uint32_t addr,uint32_t stride){
+           wr(pipeOff+0x14,addr);wr(pipeOff+0x24,stride);
+           if(ctl>=0){uint32_t b=0x2000+0x200u*unsigned(ctl);wr(b+0x18,pipeBit|0x40u|0x20000u);wr(b+0x1c,1);}
+          }
+          static bool commit(uint32_t addr,uint32_t stride){
+           uint32_t mask=pipeBit|0x40u|0x20000u;  // pipe + LM0 + CTL
+           if(ctl<0){
+            uint32_t top[5]={0},lay[5]={0};
+            for(int c=0;c<5;++c){uint32_t b=0x2000+0x200u*unsigned(c);top[c]=rd(b+0x14);lay[c]=rd(b);}
+            ctl=0;
+            for(int c=0;c<5;++c){if(top[c]){ctl=c;break;}}
+            if(gFlipLogs<2){gFlipLogs++;IOLog("NATIVE_FLIP: ctl=%d top=%08x/%08x/%08x/%08x/%08x lay=%08x/%08x/%08x/%08x/%08x pipe=%x addr=%08x stride=%08x cur=%08x p14=%08x p24=%08x p30=%08x\\n",
+              ctl,top[0],top[1],top[2],top[3],top[4],lay[0],lay[1],lay[2],lay[3],lay[4],pipeOff,addr,stride,rd(pipeOff+0xa4),rd(pipeOff+0x14),rd(pipeOff+0x24),rd(pipeOff+0x30));}
+           }
+           uint32_t b=0x2000+0x200u*unsigned(ctl);
+           wr(pipeOff+0x14,addr);wr(pipeOff+0x24,stride);wr(b+0x18,mask);wr(b+0x1c,1);
+           bool ok=false;
+           for(unsigned i=0;i<20;++i){IODelay(1000);if(rd(pipeOff+0xa4)==addr){ok=true;break;}}
+           if(gFlipLogs<6){gFlipLogs++;IOLog("NATIVE_FLIP: commit ok=%d ctl=%d addr=%08x stride=%08x cur=%08x p14=%08x p24=%08x\\n",ok?1:0,ctl,addr,stride,rd(pipeOff+0xa4),rd(pipeOff+0x14),rd(pipeOff+0x24));}
+           if(!ok){restore(gopAddr,gopStride);return false;}
+           return true;
+          }
+          '''
+              assert old in s, 'flippath restore/commit anchor missing'
+              s = s.replace(old, new, 1); applied.append('flippath-ctl')
               old = 'extern "C" bool native_legacy_gpu_offer(void *display,IOMemoryDescriptor *,uint64_t stride,uint32_t width,uint32_t height);\n'
               new = old + 'extern "C" int native_a540_gpu_present(IOMemoryDescriptor *,const void *,uint64_t,uint32_t,uint32_t,uint64_t *,uint32_t *);\nextern "C" int native_a540_gpu_present_ready(void);\n'
               assert old in s, 'offer decl missing'
@@ -955,12 +1000,12 @@ jobs:
                       static int direct=-1;
                       if(direct<0){unsigned v=1;PE_parse_boot_argn("sheng-fb-direct",&v,sizeof v);direct=v?1:0;}
           '''
-              new = '''        // H152: GPU 2D-blit present into the firmware GOP (same address, widened 64-byte aligned stride), then MDP stride latch. CPU copy stays as fallback.
+              new = '''        // H153: GPU 2D-blit present into the firmware GOP, MDP stride latch via the configured CTL (CTL_TOP) with the CTL flush bit set. CPU copy stays as fallback.
                   {
                       static int gpuPresentOff=-1;
                       static bool mdpReady=false;
                       static bool gpuScanout=false;
-                      static bool latchProbed=false;
+                      static bool latchProbed=false,latchOk=false;
                       static unsigned gpuAttempts=0,gpuFails=0;
                       if(gpuPresentOff<0){unsigned v=1;PE_parse_boot_argn("sheng-fb-gpu-present",&v,sizeof v);gpuPresentOff=(v==0)?1:0;}
                       if(!gpuBypass && !gpuPresentOff && width==1080 && height==1920 && (sourceStride&63)==0 && native_a540_gpu_present_ready()) {
@@ -974,9 +1019,10 @@ jobs:
                                   if(gprc==0) {
                                       if(!latchProbed) {
                                           latchProbed=true;
-                                          (void)flippath::commit((uint32_t)(panelPa+0x1000u),panelStride);
+                                          latchOk=flippath::commit((uint32_t)(panelPa+0x1000u),panelStride);
+                                          if(!latchOk && gpuFails<4) IOLog("NATIVE_GPU_PRESENT: latch probe failed\\n");
                                       }
-                                      if(flippath::commit((uint32_t)panelPa,panelStride)) {
+                                      if(latchOk && flippath::commit((uint32_t)panelPa,panelStride)) {
                                           uint64_t gpuT1;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(gpuT1));
                                           if(gpuAttempts<4)IOLog("NATIVE_GPU_PRESENT: display ok n=%u pa=%llx stride=%u us=%llu\\n",
                                               gpuAttempts+1,(unsigned long long)panelPa,panelStride,(unsigned long long)((gpuT1-gpuT0)/24));
