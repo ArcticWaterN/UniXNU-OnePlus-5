@@ -177,20 +177,36 @@ jobs:
                          'IOLog("TOUCH19 edge installed=%u\\n",(unsigned)edge::native_touch_edge_stats[0]);')
           TICK_OLD = 'native_hid_live_checkpoint(self);'
           TICK_NEW = '''native_hid_live_checkpoint(self);
-              {   // H147: synthetic Home (Consumer 0x40 Menu) press. down on tick%12==0, up on ==2.
-                  static unsigned homeTicks;
-                  unsigned ph=(++homeTicks)%12;
-                  if(homeTicks<12*30 && (ph==0||ph==2) && self->hasEventDriverCached()) {
-                      unsigned char hp[2]={2,(unsigned char)(ph==0?1:0)};
-                      IOBufferMemoryDescriptor *hb=IOBufferMemoryDescriptor::withBytes(hp,2,kIODirectionNone);
-                      if(hb){self->handleReport(hb,0,0);hb->release();}
-                      IOLog("TOUCH19 home press %s\\n",ph==0?"down":"up");
+              {   // H148: synthetic buttons. Home (Menu 0x40, bit0) on tick%12==0/2, Volume Up (0xE9, bit2) on 6/8.
+                  static unsigned btnTicks;
+                  unsigned ph=(++btnTicks)%12;
+                  if(btnTicks<12*40 && self->hasEventDriverCached()) {
+                      if(ph==0||ph==2) {
+                          unsigned char hp[2]={2,(unsigned char)(ph==0?1:0)};
+                          IOBufferMemoryDescriptor *hb=IOBufferMemoryDescriptor::withBytes(hp,2,kIODirectionNone);
+                          if(hb){self->handleReport(hb,0,0);hb->release();}
+                          IOLog("TOUCH19 home press %s\\n",ph==0?"down":"up");
+                      }
+                      if(ph==6||ph==8) {
+                          unsigned char hp[2]={2,(unsigned char)(ph==6?4:0)};
+                          IOBufferMemoryDescriptor *hb=IOBufferMemoryDescriptor::withBytes(hp,2,kIODirectionNone);
+                          if(hb){self->handleReport(hb,0,0);hb->release();}
+                          IOLog("TOUCH19 volup press %s\\n",ph==6?"down":"up");
+                      }
                   }
               }'''
+          DISP_OLD = 'static void dispatch(IOService *self,OSObject *event,IOOptionBits options) {'
+          DISP_NEW = ('extern "C" {volatile uint32_t native_touch_dispatch_stats[3];}\n'
+                      'static void dispatch(IOService *self,OSObject *event,IOOptionBits options) {\n'
+                      '    { unsigned et=event?(unsigned)call<uint32_t,IOOptionBits>(event,kGetType,kDivGetType,0):0;\n'
+                      '      static unsigned logged; native_touch_dispatch_stats[0]++;\n'
+                      '      if(et==10||et==11)native_touch_dispatch_stats[1]++;\n'
+                      '      if(logged<16){logged++;IOLog("TOUCH19 dispatch type=%u n=%u\\n",et,(unsigned)native_touch_dispatch_stats[0]);} }')
           CKPT_OLD = 'IOLog("TOUCH19 checkpoint'
-          CKPT_NEW = ('IOLog("TOUCH19 edge inst=%u contacts=%u atedge=%u skipped=%u\\n",'
+          CKPT_NEW = ('IOLog("TOUCH19 edge inst=%u contacts=%u atedge=%u skipped=%u disp=%u ddisp=%u\\n",'
                       '(unsigned)edge::native_touch_edge_stats[0],(unsigned)edge::native_touch_edge_stats[1],'
-                      '(unsigned)edge::native_touch_edge_stats[2],(unsigned)edge::native_touch_edge_stats[3]);'
+                      '(unsigned)edge::native_touch_edge_stats[2],(unsigned)edge::native_touch_edge_stats[3],'
+                      '(unsigned)edge::native_touch_dispatch_stats[0],(unsigned)edge::native_touch_dispatch_stats[1]);'
                       'IOLog("TOUCH19 checkpoint')
 
           candidates = ['device/drivers/NativeInput/NativeHidInput.cpp',
@@ -207,16 +223,18 @@ jobs:
                   s = s.replace(NORM_OLD, NORM_NEW, 1); applied.append('norm')
               if INSTALL_OLD in s:
                   s = s.replace(INSTALL_OLD, INSTALL_NEW, 1); applied.append('edge-log')
-              if TICK_OLD in s and 'H147' not in s:
-                  s = s.replace(TICK_OLD, TICK_NEW, 1); applied.append('home-key')
+              if DISP_OLD in s and 'native_touch_dispatch_stats' not in s:
+                  s = s.replace(DISP_OLD, DISP_NEW, 1); applied.append('dispatch-log')
+              if TICK_OLD in s and 'H148' not in s:
+                  s = s.replace(TICK_OLD, TICK_NEW, 1); applied.append('buttons')
               if CKPT_OLD in s and 'TOUCH19 edge inst=' not in s:
                   s = s.replace(CKPT_OLD, CKPT_NEW, 1); applied.append('edge-stats')
               if applied:
                   p.write_text(s)
               done.append(name + ':' + ('+'.join(applied) if applied else 'none'))
           print('touch patch:', '; '.join(done))
-          if not any('home-key' in d for d in done):
-              raise SystemExit('touch patch: no NativeHidInput.cpp candidate got the home-key injection')
+          if not any('buttons' in d for d in done):
+              raise SystemExit('touch patch: no NativeHidInput.cpp candidate got the synthetic-button injection')
           PY
 
       - name: Select the device
@@ -342,20 +360,36 @@ jobs:
                          'IOLog("TOUCH19 edge installed=%u\\n",(unsigned)edge::native_touch_edge_stats[0]);')
           TICK_OLD = 'native_hid_live_checkpoint(self);'
           TICK_NEW = '''native_hid_live_checkpoint(self);
-              {   // H147: synthetic Home (Consumer 0x40 Menu) press. down on tick%12==0, up on ==2.
-                  static unsigned homeTicks;
-                  unsigned ph=(++homeTicks)%12;
-                  if(homeTicks<12*30 && (ph==0||ph==2) && self->hasEventDriverCached()) {
-                      unsigned char hp[2]={2,(unsigned char)(ph==0?1:0)};
-                      IOBufferMemoryDescriptor *hb=IOBufferMemoryDescriptor::withBytes(hp,2,kIODirectionNone);
-                      if(hb){self->handleReport(hb,0,0);hb->release();}
-                      IOLog("TOUCH19 home press %s\\n",ph==0?"down":"up");
+              {   // H148: synthetic buttons. Home (Menu 0x40, bit0) on tick%12==0/2, Volume Up (0xE9, bit2) on 6/8.
+                  static unsigned btnTicks;
+                  unsigned ph=(++btnTicks)%12;
+                  if(btnTicks<12*40 && self->hasEventDriverCached()) {
+                      if(ph==0||ph==2) {
+                          unsigned char hp[2]={2,(unsigned char)(ph==0?1:0)};
+                          IOBufferMemoryDescriptor *hb=IOBufferMemoryDescriptor::withBytes(hp,2,kIODirectionNone);
+                          if(hb){self->handleReport(hb,0,0);hb->release();}
+                          IOLog("TOUCH19 home press %s\\n",ph==0?"down":"up");
+                      }
+                      if(ph==6||ph==8) {
+                          unsigned char hp[2]={2,(unsigned char)(ph==6?4:0)};
+                          IOBufferMemoryDescriptor *hb=IOBufferMemoryDescriptor::withBytes(hp,2,kIODirectionNone);
+                          if(hb){self->handleReport(hb,0,0);hb->release();}
+                          IOLog("TOUCH19 volup press %s\\n",ph==6?"down":"up");
+                      }
                   }
               }'''
+          DISP_OLD = 'static void dispatch(IOService *self,OSObject *event,IOOptionBits options) {'
+          DISP_NEW = ('extern "C" {volatile uint32_t native_touch_dispatch_stats[3];}\n'
+                      'static void dispatch(IOService *self,OSObject *event,IOOptionBits options) {\n'
+                      '    { unsigned et=event?(unsigned)call<uint32_t,IOOptionBits>(event,kGetType,kDivGetType,0):0;\n'
+                      '      static unsigned logged; native_touch_dispatch_stats[0]++;\n'
+                      '      if(et==10||et==11)native_touch_dispatch_stats[1]++;\n'
+                      '      if(logged<16){logged++;IOLog("TOUCH19 dispatch type=%u n=%u\\n",et,(unsigned)native_touch_dispatch_stats[0]);} }')
           CKPT_OLD = 'IOLog("TOUCH19 checkpoint'
-          CKPT_NEW = ('IOLog("TOUCH19 edge inst=%u contacts=%u atedge=%u skipped=%u\\n",'
+          CKPT_NEW = ('IOLog("TOUCH19 edge inst=%u contacts=%u atedge=%u skipped=%u disp=%u ddisp=%u\\n",'
                       '(unsigned)edge::native_touch_edge_stats[0],(unsigned)edge::native_touch_edge_stats[1],'
-                      '(unsigned)edge::native_touch_edge_stats[2],(unsigned)edge::native_touch_edge_stats[3]);'
+                      '(unsigned)edge::native_touch_edge_stats[2],(unsigned)edge::native_touch_edge_stats[3],'
+                      '(unsigned)edge::native_touch_dispatch_stats[0],(unsigned)edge::native_touch_dispatch_stats[1]);'
                       'IOLog("TOUCH19 checkpoint')
           done = []
           for name in ('device/drivers/NativeInput/NativeHidInput.cpp',
@@ -369,16 +403,18 @@ jobs:
                   s = s.replace(NORM_OLD, NORM_NEW, 1); applied.append('norm')
               if INSTALL_OLD in s and 'TOUCH19 edge installed=' not in s:
                   s = s.replace(INSTALL_OLD, INSTALL_NEW, 1); applied.append('edge-log')
-              if TICK_OLD in s and 'H147' not in s:
-                  s = s.replace(TICK_OLD, TICK_NEW, 1); applied.append('home-key')
+              if DISP_OLD in s and 'native_touch_dispatch_stats' not in s:
+                  s = s.replace(DISP_OLD, DISP_NEW, 1); applied.append('dispatch-log')
+              if TICK_OLD in s and 'H148' not in s:
+                  s = s.replace(TICK_OLD, TICK_NEW, 1); applied.append('buttons')
               if CKPT_OLD in s and 'TOUCH19 edge inst=' not in s:
                   s = s.replace(CKPT_OLD, CKPT_NEW, 1); applied.append('edge-stats')
               if applied:
                   p.write_text(s)
               done.append(name + ':' + ('+'.join(applied) if applied else 'none'))
           print('build-time touch patch:', '; '.join(done))
-          if not any('home-key' in d or 'H147' in Path(d.split(':')[0]).read_text() for d in done):
-              raise SystemExit('build-time touch patch: home-key injection missing')
+          if not any('H148' in Path(d.split(':')[0]).read_text() for d in done):
+              raise SystemExit('build-time touch patch: synthetic-button injection missing')
           PY
 
           # Weak fallbacks for the optional legacy display kit referenced by
