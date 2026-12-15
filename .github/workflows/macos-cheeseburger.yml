@@ -197,10 +197,11 @@ jobs:
                          'IOLog("TOUCH19 edge installed=%u\\n",(unsigned)edge::native_touch_edge_stats[0]);')
           TICK_OLD = 'native_hid_live_checkpoint(self);'
           TICK_NEW = '''native_hid_live_checkpoint(self);
-              {   // H148: synthetic buttons. Home (Menu 0x40, bit0) on tick%12==0/2, Volume Up (0xE9, bit2) on 6/8.
-                  static unsigned btnTicks;
+              {   // H148: synthetic buttons, opt-in via offline-hid-buttons=1. Home (Menu 0x40, bit0) on tick%12==0/2, Volume Up (0xE9, bit2) on 6/8.
+                  static unsigned btnTicks; static int btnGate=-1;
+                  if(btnGate<0){unsigned v=0;btnGate=(PE_parse_boot_argn("offline-hid-buttons",&v,sizeof v)&&v)?1:0;}
                   unsigned ph=(++btnTicks)%12;
-                  if(btnTicks<12*40 && self->hasEventDriverCached()) {
+                  if(btnGate && btnTicks<12*40 && self->hasEventDriverCached()) {
                       if(ph==0||ph==2) {
                           unsigned char hp[2]={2,(unsigned char)(ph==0?1:0)};
                           IOBufferMemoryDescriptor *hb=IOBufferMemoryDescriptor::withBytes(hp,2,kIODirectionNone);
@@ -216,12 +217,61 @@ jobs:
                   }
               }'''
           DISP_OLD = 'static void dispatch(IOService *self,OSObject *event,IOOptionBits options) {'
-          DISP_NEW = ('extern "C" {volatile uint32_t native_touch_dispatch_stats[3];}\n'
-                      'static void dispatch(IOService *self,OSObject *event,IOOptionBits options) {\n'
-                      '    { unsigned et=event?(unsigned)call<uint32_t,IOOptionBits>(event,kGetType,kDivGetType,0):0;\n'
-                      '      static unsigned logged; native_touch_dispatch_stats[0]++;\n'
-                      '      if(et==10||et==11)native_touch_dispatch_stats[1]++;\n'
-                      '      if(logged<16){logged++;IOLog("TOUCH19 dispatch type=%u n=%u\\n",et,(unsigned)native_touch_dispatch_stats[0]);} }')
+          DISP_NEW = '''extern "C" {volatile uint32_t native_touch_dispatch_stats[3];}
+          static void hardenDigitizer(OSObject *event) {
+              enum {kDButton=0xB0003,kDType=0xB0004,kDIndex=0xB0005,kDIdentity=0xB0006,kDMask=0xB0007,kDRange=0xB0008,kDTouch=0xB0009,kDCollection=0xB0016,kDDispInt=0xB0019};
+              OSArray *ch=*reinterpret_cast<OSArray **>(reinterpret_cast<uint8_t *>(event)+24);
+              int32_t cmask=(int32_t)call<int32_t,uint32_t,IOOptionBits>(event,kGetInteger,kDivGetInteger,kDMask,0);
+              int beforeDisp=(int)call<int32_t,uint32_t,IOOptionBits>(event,kGetInteger,kDivGetInteger,kDDispInt,0);
+              int beforeColl=(int)call<int32_t,uint32_t,IOOptionBits>(event,kGetInteger,kDivGetInteger,kDCollection,0);
+              bool any=false; unsigned n=0; OSObject *firstChild=nullptr;
+              if(ch && OSDynamicCast(OSArray,ch)) {
+                  for(unsigned i=0;i<ch->getCount();++i) {
+                      OSObject *c=ch->getObject(i);
+                      if(!c || !c->metaCast("IOHIDEvent"))continue;
+                      ++n; if(!firstChild)firstChild=c;
+                      int32_t touch=(int32_t)call<int32_t,uint32_t,IOOptionBits>(c,kGetInteger,kDivGetInteger,kDTouch,0);
+                      int32_t idx=(int32_t)call<int32_t,uint32_t,IOOptionBits>(c,kGetInteger,kDivGetInteger,kDIndex,0);
+                      int32_t m=(int32_t)call<int32_t,uint32_t,IOOptionBits>(c,kGetInteger,kDivGetInteger,kDMask,0);
+                      if(touch)any=true; cmask|=m;
+                      call<void,uint32_t,int32_t,IOOptionBits>(c,kSetInteger,kDivSetInteger,kDDispInt,1,0);
+                      call<void,uint32_t,int32_t,IOOptionBits>(c,kSetInteger,kDivSetInteger,kDIdentity,(int32_t)(idx+2),0);
+                  }
+              }
+              call<void,uint32_t,int32_t,IOOptionBits>(event,kSetInteger,kDivSetInteger,kDCollection,1,0);
+              call<void,uint32_t,int32_t,IOOptionBits>(event,kSetInteger,kDivSetInteger,kDDispInt,1,0);
+              call<void,uint32_t,int32_t,IOOptionBits>(event,kSetInteger,kDivSetInteger,kDRange,any?1:0,0);
+              call<void,uint32_t,int32_t,IOOptionBits>(event,kSetInteger,kDivSetInteger,kDTouch,any?1:0,0);
+              call<void,uint32_t,int32_t,IOOptionBits>(event,kSetInteger,kDivSetInteger,kDMask,cmask,0);
+              call<void,uint32_t,int32_t,IOOptionBits>(event,kSetInteger,kDivSetInteger,kDButton,any?1:0,0);
+              static unsigned logged;
+              if(logged<4) {
+                  logged++;
+                  IOLog("TOUCH19 DGFIX n=%u any=%d mask=%x col %d->1 disp %d->1",n,any?1:0,(unsigned)cmask,beforeColl,beforeDisp);
+                  if(firstChild) {
+                      int32_t idx=(int32_t)call<int32_t,uint32_t,IOOptionBits>(firstChild,kGetInteger,kDivGetInteger,kDIndex,0);
+                      int32_t idn=(int32_t)call<int32_t,uint32_t,IOOptionBits>(firstChild,kGetInteger,kDivGetInteger,kDIdentity,0);
+                      int32_t m=(int32_t)call<int32_t,uint32_t,IOOptionBits>(firstChild,kGetInteger,kDivGetInteger,kDMask,0);
+                      int32_t t=(int32_t)call<int32_t,uint32_t,IOOptionBits>(firstChild,kGetInteger,kDivGetInteger,kDTouch,0);
+                      int32_t x=(int32_t)call<int32_t,uint32_t,IOOptionBits>(firstChild,kGetFixed,kDivGetFixed,kX,0);
+                      int32_t y=(int32_t)call<int32_t,uint32_t,IOOptionBits>(firstChild,kGetFixed,kDivGetFixed,kY,0);
+                      IOLog(" ch idx=%d id=%d mask=%x touch=%d x=%d y=%d\\n",idx,idn,(unsigned)m,t,x,y);
+                  } else IOLog("\\n");
+              }
+          }
+          static void dispatch(IOService *self,OSObject *event,IOOptionBits options) {
+              { unsigned et=event?(unsigned)call<uint32_t,IOOptionBits>(event,kGetType,kDivGetType,0):0;
+                static unsigned logged; native_touch_dispatch_stats[0]++;
+                if(et==10||et==11)native_touch_dispatch_stats[1]++;
+                if(logged<16){logged++;IOLog("TOUCH19 dispatch type=%u n=%u\\n",et,(unsigned)native_touch_dispatch_stats[0]);} }'''
+          CALL_OLD = '#if __has_feature(ptrauth_calls)\n    originalDispatch(self,event,options);'
+          CALL_NEW = '    if(event && call<uint32_t,IOOptionBits>(event,kGetType,kDivGetType,0)==kDigitizer) hardenDigitizer(event);\n#if __has_feature(ptrauth_calls)\n    originalDispatch(self,event,options);'
+          PROP_OLD = 'driver->setProperty("PrimaryUsage",(unsigned long long)4,32);'
+          PROP_NEW = 'driver->setProperty("PrimaryUsage",(unsigned long long)4,32); driver->setProperty("SurfaceWidth",(unsigned long long)(68<<16),32); driver->setProperty("SurfaceHeight",(unsigned long long)(122<<16),32); driver->setProperty("ProductID",(unsigned long long)2,32);'
+          IPROP_OLD = 'interface->setProperty("PrimaryUsage",(unsigned long long)4,32);'
+          IPROP_NEW = 'interface->setProperty("PrimaryUsage",(unsigned long long)4,32); interface->setProperty("SurfaceWidth",(unsigned long long)(68<<16),32); interface->setProperty("SurfaceHeight",(unsigned long long)(122<<16),32); interface->setProperty("ProductID",(unsigned long long)2,32);'
+          START_OLD = 'if(touchOnly||touchEnabled){setProperty("Built-In",true);setProperty("DisplayIntegrated",true);setProperty("DigitizerCollectionDispatch",true);}'
+          START_NEW = 'if(touchOnly||touchEnabled){setProperty("Built-In",true);setProperty("DisplayIntegrated",true);setProperty("DigitizerCollectionDispatch",true);setProperty("SurfaceWidth",(unsigned long long)(68<<16),32);setProperty("SurfaceHeight",(unsigned long long)(122<<16),32);}'
           CKPT_OLD = 'IOLog("TOUCH19 checkpoint'
           CKPT_NEW = ('IOLog("TOUCH19 edge inst=%u contacts=%u atedge=%u skipped=%u disp=%u ddisp=%u\\n",'
                       '(unsigned)edge::native_touch_edge_stats[0],(unsigned)edge::native_touch_edge_stats[1],'
@@ -249,6 +299,14 @@ jobs:
                   s = s.replace(TICK_OLD, TICK_NEW, 1); applied.append('buttons')
               if CKPT_OLD in s and 'TOUCH19 edge inst=' not in s:
                   s = s.replace(CKPT_OLD, CKPT_NEW, 1); applied.append('edge-stats')
+              if CALL_OLD in s and 'hardenDigitizer(event)' not in s:
+                  s = s.replace(CALL_OLD, CALL_NEW, 1); applied.append('dig-fields')
+              if PROP_OLD in s and 'driver->setProperty("SurfaceWidth"' not in s:
+                  s = s.replace(PROP_OLD, PROP_NEW, 1); applied.append('drv-props')
+              if IPROP_OLD in s and 'interface->setProperty("SurfaceWidth"' not in s:
+                  s = s.replace(IPROP_OLD, IPROP_NEW, 1); applied.append('if-props')
+              if START_OLD in s:
+                  s = s.replace(START_OLD, START_NEW, 1); applied.append('dev-props')
               if applied:
                   p.write_text(s)
               done.append(name + ':' + ('+'.join(applied) if applied else 'none'))
@@ -405,10 +463,11 @@ jobs:
                          'IOLog("TOUCH19 edge installed=%u\\n",(unsigned)edge::native_touch_edge_stats[0]);')
           TICK_OLD = 'native_hid_live_checkpoint(self);'
           TICK_NEW = '''native_hid_live_checkpoint(self);
-              {   // H148: synthetic buttons. Home (Menu 0x40, bit0) on tick%12==0/2, Volume Up (0xE9, bit2) on 6/8.
-                  static unsigned btnTicks;
+              {   // H148: synthetic buttons, opt-in via offline-hid-buttons=1. Home (Menu 0x40, bit0) on tick%12==0/2, Volume Up (0xE9, bit2) on 6/8.
+                  static unsigned btnTicks; static int btnGate=-1;
+                  if(btnGate<0){unsigned v=0;btnGate=(PE_parse_boot_argn("offline-hid-buttons",&v,sizeof v)&&v)?1:0;}
                   unsigned ph=(++btnTicks)%12;
-                  if(btnTicks<12*40 && self->hasEventDriverCached()) {
+                  if(btnGate && btnTicks<12*40 && self->hasEventDriverCached()) {
                       if(ph==0||ph==2) {
                           unsigned char hp[2]={2,(unsigned char)(ph==0?1:0)};
                           IOBufferMemoryDescriptor *hb=IOBufferMemoryDescriptor::withBytes(hp,2,kIODirectionNone);
@@ -424,12 +483,61 @@ jobs:
                   }
               }'''
           DISP_OLD = 'static void dispatch(IOService *self,OSObject *event,IOOptionBits options) {'
-          DISP_NEW = ('extern "C" {volatile uint32_t native_touch_dispatch_stats[3];}\n'
-                      'static void dispatch(IOService *self,OSObject *event,IOOptionBits options) {\n'
-                      '    { unsigned et=event?(unsigned)call<uint32_t,IOOptionBits>(event,kGetType,kDivGetType,0):0;\n'
-                      '      static unsigned logged; native_touch_dispatch_stats[0]++;\n'
-                      '      if(et==10||et==11)native_touch_dispatch_stats[1]++;\n'
-                      '      if(logged<16){logged++;IOLog("TOUCH19 dispatch type=%u n=%u\\n",et,(unsigned)native_touch_dispatch_stats[0]);} }')
+          DISP_NEW = '''extern "C" {volatile uint32_t native_touch_dispatch_stats[3];}
+          static void hardenDigitizer(OSObject *event) {
+              enum {kDButton=0xB0003,kDType=0xB0004,kDIndex=0xB0005,kDIdentity=0xB0006,kDMask=0xB0007,kDRange=0xB0008,kDTouch=0xB0009,kDCollection=0xB0016,kDDispInt=0xB0019};
+              OSArray *ch=*reinterpret_cast<OSArray **>(reinterpret_cast<uint8_t *>(event)+24);
+              int32_t cmask=(int32_t)call<int32_t,uint32_t,IOOptionBits>(event,kGetInteger,kDivGetInteger,kDMask,0);
+              int beforeDisp=(int)call<int32_t,uint32_t,IOOptionBits>(event,kGetInteger,kDivGetInteger,kDDispInt,0);
+              int beforeColl=(int)call<int32_t,uint32_t,IOOptionBits>(event,kGetInteger,kDivGetInteger,kDCollection,0);
+              bool any=false; unsigned n=0; OSObject *firstChild=nullptr;
+              if(ch && OSDynamicCast(OSArray,ch)) {
+                  for(unsigned i=0;i<ch->getCount();++i) {
+                      OSObject *c=ch->getObject(i);
+                      if(!c || !c->metaCast("IOHIDEvent"))continue;
+                      ++n; if(!firstChild)firstChild=c;
+                      int32_t touch=(int32_t)call<int32_t,uint32_t,IOOptionBits>(c,kGetInteger,kDivGetInteger,kDTouch,0);
+                      int32_t idx=(int32_t)call<int32_t,uint32_t,IOOptionBits>(c,kGetInteger,kDivGetInteger,kDIndex,0);
+                      int32_t m=(int32_t)call<int32_t,uint32_t,IOOptionBits>(c,kGetInteger,kDivGetInteger,kDMask,0);
+                      if(touch)any=true; cmask|=m;
+                      call<void,uint32_t,int32_t,IOOptionBits>(c,kSetInteger,kDivSetInteger,kDDispInt,1,0);
+                      call<void,uint32_t,int32_t,IOOptionBits>(c,kSetInteger,kDivSetInteger,kDIdentity,(int32_t)(idx+2),0);
+                  }
+              }
+              call<void,uint32_t,int32_t,IOOptionBits>(event,kSetInteger,kDivSetInteger,kDCollection,1,0);
+              call<void,uint32_t,int32_t,IOOptionBits>(event,kSetInteger,kDivSetInteger,kDDispInt,1,0);
+              call<void,uint32_t,int32_t,IOOptionBits>(event,kSetInteger,kDivSetInteger,kDRange,any?1:0,0);
+              call<void,uint32_t,int32_t,IOOptionBits>(event,kSetInteger,kDivSetInteger,kDTouch,any?1:0,0);
+              call<void,uint32_t,int32_t,IOOptionBits>(event,kSetInteger,kDivSetInteger,kDMask,cmask,0);
+              call<void,uint32_t,int32_t,IOOptionBits>(event,kSetInteger,kDivSetInteger,kDButton,any?1:0,0);
+              static unsigned logged;
+              if(logged<4) {
+                  logged++;
+                  IOLog("TOUCH19 DGFIX n=%u any=%d mask=%x col %d->1 disp %d->1",n,any?1:0,(unsigned)cmask,beforeColl,beforeDisp);
+                  if(firstChild) {
+                      int32_t idx=(int32_t)call<int32_t,uint32_t,IOOptionBits>(firstChild,kGetInteger,kDivGetInteger,kDIndex,0);
+                      int32_t idn=(int32_t)call<int32_t,uint32_t,IOOptionBits>(firstChild,kGetInteger,kDivGetInteger,kDIdentity,0);
+                      int32_t m=(int32_t)call<int32_t,uint32_t,IOOptionBits>(firstChild,kGetInteger,kDivGetInteger,kDMask,0);
+                      int32_t t=(int32_t)call<int32_t,uint32_t,IOOptionBits>(firstChild,kGetInteger,kDivGetInteger,kDTouch,0);
+                      int32_t x=(int32_t)call<int32_t,uint32_t,IOOptionBits>(firstChild,kGetFixed,kDivGetFixed,kX,0);
+                      int32_t y=(int32_t)call<int32_t,uint32_t,IOOptionBits>(firstChild,kGetFixed,kDivGetFixed,kY,0);
+                      IOLog(" ch idx=%d id=%d mask=%x touch=%d x=%d y=%d\\n",idx,idn,(unsigned)m,t,x,y);
+                  } else IOLog("\\n");
+              }
+          }
+          static void dispatch(IOService *self,OSObject *event,IOOptionBits options) {
+              { unsigned et=event?(unsigned)call<uint32_t,IOOptionBits>(event,kGetType,kDivGetType,0):0;
+                static unsigned logged; native_touch_dispatch_stats[0]++;
+                if(et==10||et==11)native_touch_dispatch_stats[1]++;
+                if(logged<16){logged++;IOLog("TOUCH19 dispatch type=%u n=%u\\n",et,(unsigned)native_touch_dispatch_stats[0]);} }'''
+          CALL_OLD = '#if __has_feature(ptrauth_calls)\n    originalDispatch(self,event,options);'
+          CALL_NEW = '    if(event && call<uint32_t,IOOptionBits>(event,kGetType,kDivGetType,0)==kDigitizer) hardenDigitizer(event);\n#if __has_feature(ptrauth_calls)\n    originalDispatch(self,event,options);'
+          PROP_OLD = 'driver->setProperty("PrimaryUsage",(unsigned long long)4,32);'
+          PROP_NEW = 'driver->setProperty("PrimaryUsage",(unsigned long long)4,32); driver->setProperty("SurfaceWidth",(unsigned long long)(68<<16),32); driver->setProperty("SurfaceHeight",(unsigned long long)(122<<16),32); driver->setProperty("ProductID",(unsigned long long)2,32);'
+          IPROP_OLD = 'interface->setProperty("PrimaryUsage",(unsigned long long)4,32);'
+          IPROP_NEW = 'interface->setProperty("PrimaryUsage",(unsigned long long)4,32); interface->setProperty("SurfaceWidth",(unsigned long long)(68<<16),32); interface->setProperty("SurfaceHeight",(unsigned long long)(122<<16),32); interface->setProperty("ProductID",(unsigned long long)2,32);'
+          START_OLD = 'if(touchOnly||touchEnabled){setProperty("Built-In",true);setProperty("DisplayIntegrated",true);setProperty("DigitizerCollectionDispatch",true);}'
+          START_NEW = 'if(touchOnly||touchEnabled){setProperty("Built-In",true);setProperty("DisplayIntegrated",true);setProperty("DigitizerCollectionDispatch",true);setProperty("SurfaceWidth",(unsigned long long)(68<<16),32);setProperty("SurfaceHeight",(unsigned long long)(122<<16),32);}'
           CKPT_OLD = 'IOLog("TOUCH19 checkpoint'
           CKPT_NEW = ('IOLog("TOUCH19 edge inst=%u contacts=%u atedge=%u skipped=%u disp=%u ddisp=%u\\n",'
                       '(unsigned)edge::native_touch_edge_stats[0],(unsigned)edge::native_touch_edge_stats[1],'
@@ -454,6 +562,14 @@ jobs:
                   s = s.replace(TICK_OLD, TICK_NEW, 1); applied.append('buttons')
               if CKPT_OLD in s and 'TOUCH19 edge inst=' not in s:
                   s = s.replace(CKPT_OLD, CKPT_NEW, 1); applied.append('edge-stats')
+              if CALL_OLD in s and 'hardenDigitizer(event)' not in s:
+                  s = s.replace(CALL_OLD, CALL_NEW, 1); applied.append('dig-fields')
+              if PROP_OLD in s and 'driver->setProperty("SurfaceWidth"' not in s:
+                  s = s.replace(PROP_OLD, PROP_NEW, 1); applied.append('drv-props')
+              if IPROP_OLD in s and 'interface->setProperty("SurfaceWidth"' not in s:
+                  s = s.replace(IPROP_OLD, IPROP_NEW, 1); applied.append('if-props')
+              if START_OLD in s:
+                  s = s.replace(START_OLD, START_NEW, 1); applied.append('dev-props')
               if applied:
                   p.write_text(s)
               done.append(name + ':' + ('+'.join(applied) if applied else 'none'))
