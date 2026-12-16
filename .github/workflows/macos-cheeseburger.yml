@@ -971,10 +971,20 @@ jobs:
           static bool gPpSaved;
           static void restore(uint32_t addr,uint32_t stride){
            wr(pipeOff+0x14,addr);wr(pipeOff+0x24,stride);
-           if(ctl>=0){uint32_t b=0x2000+0x200u*unsigned(ctl);wr(b+0x18,pipeBit|0x20000u);wr(b+0x1c,1);}
+           if(ctl>=0){uint32_t b=0x2000+0x200u*unsigned(ctl);wr(b+0x18,pipeBit|0x40u|0x20000u);wr(b+0x1c,1);}
+          }
+          static void preserve_mixer(uint32_t b){
+           /* Rewrite the active readback values of CTL and LM0 into their shadow sets
+            * before flushing, so a stale shadow cannot replace a working config. */
+           static const uint32_t ctlOff[4]={0x14,0x00,0x40,0x70};
+           for(unsigned i=0;i<4;++i){uint32_t o=b+ctlOff[i];wr(o,rd(o));}
+           static const uint32_t lmOff[4]={0x45000,0x45004,0x45008,0x45010};
+           for(unsigned i=0;i<4;++i){uint32_t v=rd(lmOff[i]);wr(lmOff[i],v);}
+           static const uint32_t st[7]={0x20,0x50,0x80,0xb0,0x230,0x260,0x290};
+           for(unsigned k=0;k<7;++k)for(unsigned j=0;j<3;++j){uint32_t o=0x45000+st[k]+j*4;wr(o,rd(o));}
           }
           static bool commit(uint32_t addr,uint32_t stride){
-           uint32_t mask=pipeBit|0x20000u;  // pipe + CTL (LM0 not touched)
+           uint32_t mask=pipeBit|0x40u|0x20000u;  // pipe + LM0 + CTL
            if(ctl<0){
             uint32_t top[5]={0},lay[5]={0};
             for(int c=0;c<5;++c){uint32_t b=0x2000+0x200u*unsigned(c);top[c]=rd(b+0x14);lay[c]=rd(b);}
@@ -985,16 +995,15 @@ jobs:
               ctl,top[0],top[1],top[2],top[3],top[4],lay[0],lay[1],lay[2],lay[3],lay[4],pipeOff,addr,stride,rd(pipeOff+0xa4),rd(pipeOff+0x24),gPpAuto,gPpSync,rd(0x71000));}
            }
            uint32_t b=0x2000+0x200u*unsigned(ctl);
-           uint32_t topNow=rd(b+0x14),layNow=rd(b);
-           if(topNow)wr(b+0x14,topNow);
-           if(layNow)wr(b,layNow);
+           if(gPpAuto){wr(0x71030,0);IODelay(16000);}
+           preserve_mixer(b);
            wr(pipeOff+0x14,addr);wr(pipeOff+0x24,stride);wr(b+0x18,mask);wr(b+0x1c,1);
            bool ok=false;
            for(unsigned i=0;i<20;++i){IODelay(1000);if(rd(pipeOff+0xa4)==addr){ok=true;break;}}
-           uint32_t ppNow=rd(0x71030);
            if(gPpAuto)wr(0x71030,gPpAuto);
-           if(gFlipLogs<8){gFlipLogs++;IOLog("NATIVE_FLIP: commit ok=%d ctl=%d addr=%08x stride=%08x cur=%08x p24=%08x top=%08x lay=%08x ppauto=%08x/%08x tear=%08x sync=%08x lc=%08x\\n",
-             ok?1:0,ctl,addr,stride,rd(pipeOff+0xa4),rd(pipeOff+0x24),rd(b+0x14),rd(b),ppNow,rd(0x71030),rd(0x71000),rd(0x71004),rd(0x7102c));}
+           uint32_t ppNow=rd(0x71030);
+           if(gFlipLogs<8){gFlipLogs++;IOLog("NATIVE_FLIP: commit ok=%d ctl=%d addr=%08x stride=%08x cur=%08x p24=%08x top=%08x lay=%08x lm=%08x/%08x ppauto=%08x/%08x tear=%08x sync=%08x lc=%08x\\n",
+             ok?1:0,ctl,addr,stride,rd(pipeOff+0xa4),rd(pipeOff+0x24),rd(b+0x14),rd(b),rd(0x45000),rd(0x45004),ppNow,rd(0x71030),rd(0x71000),rd(0x71004),rd(0x7102c));}
            if(!ok){restore(gopAddr,gopStride);return false;}
            return true;
           }
@@ -1009,7 +1018,7 @@ jobs:
                       static int direct=-1;
                       if(direct<0){unsigned v=1;PE_parse_boot_argn("sheng-fb-direct",&v,sizeof v);direct=v?1:0;}
           '''
-              new = '''        // H154: GPU 2D-blit present into GOP, mute console before the blit, latch stride without flushing LM0 and preserve autorefresh config. CPU copy stays as fallback.
+              new = '''        // H155: GPU 2D-blit present into GOP, mute console, preserve CTL+LM0 shadow from active readback, then flush pipe+LM0+CTL and keep autorefresh. CPU copy stays fallback.
                   {
                       static int gpuPresentOff=-1;
                       static bool mdpReady=false;
