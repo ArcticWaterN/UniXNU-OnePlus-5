@@ -967,25 +967,34 @@ jobs:
           }
           '''
               new = '''static unsigned gFlipLogs;
+          static uint32_t gPpAuto,gPpSync;
+          static bool gPpSaved;
           static void restore(uint32_t addr,uint32_t stride){
            wr(pipeOff+0x14,addr);wr(pipeOff+0x24,stride);
-           if(ctl>=0){uint32_t b=0x2000+0x200u*unsigned(ctl);wr(b+0x18,pipeBit|0x40u|0x20000u);wr(b+0x1c,1);}
+           if(ctl>=0){uint32_t b=0x2000+0x200u*unsigned(ctl);wr(b+0x18,pipeBit|0x20000u);wr(b+0x1c,1);}
           }
           static bool commit(uint32_t addr,uint32_t stride){
-           uint32_t mask=pipeBit|0x40u|0x20000u;  // pipe + LM0 + CTL
+           uint32_t mask=pipeBit|0x20000u;  // pipe + CTL (LM0 not touched)
            if(ctl<0){
             uint32_t top[5]={0},lay[5]={0};
             for(int c=0;c<5;++c){uint32_t b=0x2000+0x200u*unsigned(c);top[c]=rd(b+0x14);lay[c]=rd(b);}
             ctl=0;
             for(int c=0;c<5;++c){if(top[c]){ctl=c;break;}}
-            if(gFlipLogs<2){gFlipLogs++;IOLog("NATIVE_FLIP: ctl=%d top=%08x/%08x/%08x/%08x/%08x lay=%08x/%08x/%08x/%08x/%08x pipe=%x addr=%08x stride=%08x cur=%08x p14=%08x p24=%08x p30=%08x\\n",
-              ctl,top[0],top[1],top[2],top[3],top[4],lay[0],lay[1],lay[2],lay[3],lay[4],pipeOff,addr,stride,rd(pipeOff+0xa4),rd(pipeOff+0x14),rd(pipeOff+0x24),rd(pipeOff+0x30));}
+            if(!gPpSaved){gPpSaved=true;gPpAuto=rd(0x71030);gPpSync=rd(0x71004);}
+            if(gFlipLogs<2){gFlipLogs++;IOLog("NATIVE_FLIP: ctl=%d top=%08x/%08x/%08x/%08x/%08x lay=%08x/%08x/%08x/%08x/%08x pipe=%x addr=%08x stride=%08x cur=%08x p24=%08x ppauto=%08x sync=%08x tear=%08x\\n",
+              ctl,top[0],top[1],top[2],top[3],top[4],lay[0],lay[1],lay[2],lay[3],lay[4],pipeOff,addr,stride,rd(pipeOff+0xa4),rd(pipeOff+0x24),gPpAuto,gPpSync,rd(0x71000));}
            }
            uint32_t b=0x2000+0x200u*unsigned(ctl);
+           uint32_t topNow=rd(b+0x14),layNow=rd(b);
+           if(topNow)wr(b+0x14,topNow);
+           if(layNow)wr(b,layNow);
            wr(pipeOff+0x14,addr);wr(pipeOff+0x24,stride);wr(b+0x18,mask);wr(b+0x1c,1);
            bool ok=false;
            for(unsigned i=0;i<20;++i){IODelay(1000);if(rd(pipeOff+0xa4)==addr){ok=true;break;}}
-           if(gFlipLogs<6){gFlipLogs++;IOLog("NATIVE_FLIP: commit ok=%d ctl=%d addr=%08x stride=%08x cur=%08x p14=%08x p24=%08x\\n",ok?1:0,ctl,addr,stride,rd(pipeOff+0xa4),rd(pipeOff+0x14),rd(pipeOff+0x24));}
+           uint32_t ppNow=rd(0x71030);
+           if(gPpAuto)wr(0x71030,gPpAuto);
+           if(gFlipLogs<8){gFlipLogs++;IOLog("NATIVE_FLIP: commit ok=%d ctl=%d addr=%08x stride=%08x cur=%08x p24=%08x top=%08x lay=%08x ppauto=%08x/%08x tear=%08x sync=%08x lc=%08x\\n",
+             ok?1:0,ctl,addr,stride,rd(pipeOff+0xa4),rd(pipeOff+0x24),rd(b+0x14),rd(b),ppNow,rd(0x71030),rd(0x71000),rd(0x71004),rd(0x7102c));}
            if(!ok){restore(gopAddr,gopStride);return false;}
            return true;
           }
@@ -1000,12 +1009,12 @@ jobs:
                       static int direct=-1;
                       if(direct<0){unsigned v=1;PE_parse_boot_argn("sheng-fb-direct",&v,sizeof v);direct=v?1:0;}
           '''
-              new = '''        // H153: GPU 2D-blit present into the firmware GOP, MDP stride latch via the configured CTL (CTL_TOP) with the CTL flush bit set. CPU copy stays as fallback.
+              new = '''        // H154: GPU 2D-blit present into GOP, mute console before the blit, latch stride without flushing LM0 and preserve autorefresh config. CPU copy stays as fallback.
                   {
                       static int gpuPresentOff=-1;
                       static bool mdpReady=false;
                       static bool gpuScanout=false;
-                      static bool latchProbed=false,latchOk=false;
+                      static bool consoleMuted=false;
                       static unsigned gpuAttempts=0,gpuFails=0;
                       if(gpuPresentOff<0){unsigned v=1;PE_parse_boot_argn("sheng-fb-gpu-present",&v,sizeof v);gpuPresentOff=(v==0)?1:0;}
                       if(!gpuBypass && !gpuPresentOff && width==1080 && height==1920 && (sourceStride&63)==0 && native_a540_gpu_present_ready()) {
@@ -1013,31 +1022,24 @@ jobs:
                           if(gsrc && gsrc->getVirtualAddress() && gsrc->getLength()>=allocation) {
                               if(!mdpReady){mdpReady=flippath::prepare(video.v_baseAddr);if(!mdpReady)IOLog("NATIVE_GPU_PRESENT: mdp prepare failed\\n");}
                               if(mdpReady) {
+                                  if(!consoleMuted){consoleMuted=true;initialize_screen(nullptr,kPEDisableScreen);}
                                   uint64_t panelPa=0;uint32_t panelStride=0;
                                   uint64_t gpuT0;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(gpuT0));
                                   int gprc=native_a540_gpu_present(memory,reinterpret_cast<const void *>(gsrc->getVirtualAddress()),sourceStride,width,height,&panelPa,&panelStride);
-                                  if(gprc==0) {
-                                      if(!latchProbed) {
-                                          latchProbed=true;
-                                          latchOk=flippath::commit((uint32_t)(panelPa+0x1000u),panelStride);
-                                          if(!latchOk && gpuFails<4) IOLog("NATIVE_GPU_PRESENT: latch probe failed\\n");
-                                      }
-                                      if(latchOk && flippath::commit((uint32_t)panelPa,panelStride)) {
-                                          uint64_t gpuT1;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(gpuT1));
-                                          if(gpuAttempts<4)IOLog("NATIVE_GPU_PRESENT: display ok n=%u pa=%llx stride=%u us=%llu\\n",
-                                              gpuAttempts+1,(unsigned long long)panelPa,panelStride,(unsigned long long)((gpuT1-gpuT0)/24));
-                                          ++gpuAttempts;gpuFails=0;gpuScanout=true;
-                                          OSSafeReleaseNULL(gsrc);
-                                          shadowValid=false;transferred=true;
-                                          native_legacy_frame_observed(1,0,0,0,0,0);
-                                          native_legacy_transfer_observed(kIOReturnSuccess,request,length);
-                                          finishTransfer(request);
-                                          return;
-                                      }
-                                      if(gpuFails<4)IOLog("NATIVE_GPU_PRESENT: mdp commit failed pa=%llx stride=%u\\n",(unsigned long long)panelPa,panelStride);
-                                  } else {
-                                      if(gpuFails<4)IOLog("NATIVE_GPU_PRESENT: gpu rc=%d\\n",gprc);
+                                  if(gprc==0 && flippath::commit((uint32_t)panelPa,panelStride)) {
+                                      uint64_t gpuT1;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(gpuT1));
+                                      if(gpuAttempts<4)IOLog("NATIVE_GPU_PRESENT: display ok n=%u pa=%llx stride=%u us=%llu\\n",
+                                          gpuAttempts+1,(unsigned long long)panelPa,panelStride,(unsigned long long)((gpuT1-gpuT0)/24));
+                                      ++gpuAttempts;gpuFails=0;gpuScanout=true;
+                                      OSSafeReleaseNULL(gsrc);
+                                      shadowValid=false;transferred=true;
+                                      native_legacy_frame_observed(1,0,0,0,0,0);
+                                      native_legacy_transfer_observed(kIOReturnSuccess,request,length);
+                                      finishTransfer(request);
+                                      return;
                                   }
+                                  if(gprc!=0){if(gpuFails<4)IOLog("NATIVE_GPU_PRESENT: gpu rc=%d\\n",gprc);}
+                                  else {if(gpuFails<4)IOLog("NATIVE_GPU_PRESENT: mdp commit failed pa=%llx stride=%u\\n",(unsigned long long)panelPa,panelStride);}
                               }
                           }
                           OSSafeReleaseNULL(gsrc);
