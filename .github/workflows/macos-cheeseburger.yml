@@ -264,7 +264,7 @@ jobs:
           CKPT_NEW = ('IOLog("TOUCH19 edge inst=%u contacts=%u atedge=%u skipped=%u disp=%u ddisp=%u\\n",'
                       '(unsigned)edge::native_touch_edge_stats[0],(unsigned)edge::native_touch_edge_stats[1],'
                       '(unsigned)edge::native_touch_edge_stats[2],(unsigned)edge::native_touch_edge_stats[3],'
-                      '(unsigned)native_touch_dispatch_stats[0],(unsigned)native_touch_dispatch_stats[1]);'
+                      '(unsigned)edge::native_touch_dispatch_stats[0],(unsigned)edge::native_touch_dispatch_stats[1]);'
                       'IOLog("TOUCH19 checkpoint')
           done = []
           for name in ('device/drivers/NativeInput/NativeHidInput.cpp',
@@ -518,7 +518,7 @@ jobs:
           CKPT_NEW = ('IOLog("TOUCH19 edge inst=%u contacts=%u atedge=%u skipped=%u disp=%u ddisp=%u\\n",'
                       '(unsigned)edge::native_touch_edge_stats[0],(unsigned)edge::native_touch_edge_stats[1],'
                       '(unsigned)edge::native_touch_edge_stats[2],(unsigned)edge::native_touch_edge_stats[3],'
-                      '(unsigned)native_touch_dispatch_stats[0],(unsigned)native_touch_dispatch_stats[1]);'
+                      '(unsigned)edge::native_touch_dispatch_stats[0],(unsigned)edge::native_touch_dispatch_stats[1]);'
                       'IOLog("TOUCH19 checkpoint')
           done = []
           for name in ('device/drivers/NativeInput/NativeHidInput.cpp',
