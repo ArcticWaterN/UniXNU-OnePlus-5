@@ -1218,6 +1218,13 @@ jobs:
           grep -q '"build-sheng-pmgr.py"' device/board.toml
           XNU_NATIVE_LEGACY_DISPLAY=1 XNU_SKIP_PATCH_LOOP=1 ./unixnu build kernel "${args[@]}" -D "$UNIXNU_DEVICE"
           
+      - name: Build A540Trace Metal plugin addon
+        run: |
+          test -f scripts/build-a540-trace-plugin.py
+          test -f drivers/NativeMetal/A540TracePlugin.mm
+          python3 scripts/build-a540-trace-plugin.py build/a540-trace/gpu-addon.bin
+          cat build/a540-trace/trust.json
+
       - name: Debug XNU patch source
         if: always()
         run: |
@@ -1304,6 +1311,7 @@ jobs:
             out/cheeseburger/logs/**
             build/owner-data-fixture/owner-data.dbr
             build/owner-data-fixture/seed.json
+            build/a540-trace/**
           if-no-files-found: error
           retention-days: 7
 
