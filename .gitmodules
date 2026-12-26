@@ -1,63 +1,63 @@
 [submodule "drivers/ArmCpu"]
 	path = drivers/ArmCpu
-	url = https://github.com/lss717/ArmCpu.git
+	url = https://github.com/UniXNU/ArmCpu.git
 [submodule "drivers/ArmDTPlatform"]
 	path = drivers/ArmDTPlatform
-	url = https://github.com/lss717/ArmDTPlatform.git
+	url = https://github.com/UniXNU/ArmDTPlatform.git
 [submodule "drivers/ArmVirtPlatform"]
 	path = drivers/ArmVirtPlatform
-	url = https://github.com/lss717/ArmVirtPlatform.git
+	url = https://github.com/UniXNU/ArmVirtPlatform.git
 [submodule "drivers/DarwinBoot"]
 	path = drivers/DarwinBoot
-	url = https://github.com/lss717/DarwinBoot.git
+	url = https://github.com/UniXNU/DarwinBoot.git
 [submodule "drivers/NativeAES"]
 	path = drivers/NativeAES
-	url = https://github.com/lss717/SoftwareAES.git
+	url = https://github.com/UniXNU/SoftwareAES.git
 [submodule "drivers/NativeAdreno"]
 	path = drivers/NativeAdreno
-	url = https://github.com/lss717/Adreno740.git
+	url = https://github.com/UniXNU/Adreno740.git
 [submodule "drivers/NativeGeniSpi"]
 	path = drivers/NativeGeniSpi
-	url = https://github.com/lss717/QcomGeniSpi.git
+	url = https://github.com/UniXNU/QcomGeniSpi.git
 [submodule "drivers/NativeHidInput"]
 	path = drivers/NativeHidInput
-	url = https://github.com/lss717/ShengHidInput.git
+	url = https://github.com/UniXNU/ShengHidInput.git
 [submodule "drivers/NativeKeyStoreEvents"]
 	path = drivers/NativeKeyStoreEvents
-	url = https://github.com/lss717/AppleKeyStoreState.git
+	url = https://github.com/UniXNU/AppleKeyStoreState.git
 [submodule "drivers/NativeMetal"]
 	path = drivers/NativeMetal
-	url = https://github.com/lss717/AdrenoMetal.git
+	url = https://github.com/UniXNU/AdrenoMetal.git
 [submodule "drivers/NativeMobileDisplay"]
 	path = drivers/NativeMobileDisplay
-	url = https://github.com/lss717/GopFramebuffer.git
+	url = https://github.com/UniXNU/GopFramebuffer.git
 [submodule "drivers/NativeRamBlock"]
 	path = drivers/NativeRamBlock
-	url = https://github.com/lss717/RamBlock.git
+	url = https://github.com/UniXNU/RamBlock.git
 [submodule "drivers/NativeUfs"]
 	path = drivers/NativeUfs
-	url = https://github.com/lss717/NativeUfs.git
+	url = https://github.com/UniXNU/NativeUfs.git
 [submodule "drivers/NativeVirtioBlock"]
 	path = drivers/NativeVirtioBlock
-	url = https://github.com/lss717/VirtioMmioBlock.git
+	url = https://github.com/UniXNU/VirtioMmioBlock.git
 [submodule "drivers/NativeVirtioConsole"]
 	path = drivers/NativeVirtioConsole
-	url = https://github.com/lss717/VirtioMmioConsole.git
+	url = https://github.com/UniXNU/VirtioMmioConsole.git
 [submodule "kits/AdrenoFirmware"]
 	path = kits/AdrenoFirmware
-	url = https://github.com/lss717/AdrenoFirmware.git
+	url = https://github.com/UniXNU/AdrenoFirmware.git
 [submodule "kits/AdrenoPM4"]
 	path = kits/AdrenoPM4
-	url = https://github.com/lss717/AdrenoPM4.git
+	url = https://github.com/UniXNU/AdrenoPM4.git
 [submodule "kits/AirNir"]
 	path = kits/AirNir
-	url = https://github.com/lss717/AirNir.git
+	url = https://github.com/UniXNU/AirNir.git
 [submodule "kits/ArmSmmu4K"]
 	path = kits/ArmSmmu4K
-	url = https://github.com/lss717/ArmSmmu4K.git
+	url = https://github.com/UniXNU/ArmSmmu4K.git
 [submodule "kits/NativePrelink"]
 	path = kits/NativePrelink
-	url = https://github.com/lss717/XnuPrelink.git
+	url = https://github.com/UniXNU/XnuPrelink.git
 [submodule "kits/VerifiedRoot"]
 	path = kits/VerifiedRoot
-	url = https://github.com/lss717/VerifiedRoot.git
+	url = https://github.com/UniXNU/VerifiedRoot.git
