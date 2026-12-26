@@ -581,8 +581,8 @@ jobs:
                   s = s.replace(old_tok, new_tok, 1); applied.append('cpumap-token')
               old_probe = '    if (method == kAccelProbe) return kIOReturnSuccess;'
               new_probe = '''    if (method == kAccelProbe) return kIOReturnSuccess;
-    if (method == 17) {
-        if (arguments->structureInputSize >= 16) {
+              if (method == 17) {
+                  if (arguments->structureInputSize >= 16) {
             unsigned bytes = input[2];
             if (bytes > 184) bytes = 184;
             char text[185];
@@ -593,9 +593,9 @@ jobs:
                 ++mtlLogged;
                 IOLog("NATIVE_MTL: %s\\n", text);
             }
-        }
-        return kIOReturnSuccess;
-    }'''
+                  }
+                  return kIOReturnSuccess;
+              }'''
               if old_probe in s and 'NATIVE_MTL: ' not in s:
                   s = s.replace(old_probe, new_probe, 1); applied.append('method17-log')
               if applied:
