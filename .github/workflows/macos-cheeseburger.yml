@@ -1313,7 +1313,7 @@ jobs:
             build/owner-data-fixture/seed.json
             build/a540-trace/**
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
 
       - name: Upload userdata parts
         if: inputs.build_userdata
@@ -1325,7 +1325,7 @@ jobs:
             out/cheeseburger/userdata/userdata-root.img.sha256
             out/cheeseburger/userdata/userdata-root.img.part.*
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
 
       - name: Upload custom SystemOS image
         if: inputs.build_ufs
@@ -1334,7 +1334,7 @@ jobs:
           name: unixnu-custom-systemos
           path: build/custom-systemos.img
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 30
 
       - name: Remove proprietary inputs
         if: always()
