@@ -72,12 +72,12 @@ jobs:
         with:
           submodules: recursive
 
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ inputs.device_repository }}
-          ref: ${{ inputs.device_ref }}
-          path: device
-          token: ${{ secrets.UNIXNU_DEVICE_TOKEN || github.token }}
+      - name: Extract device tree
+        run: |
+          test -f device.tar.gz
+          mkdir -p device
+          tar xzf device.tar.gz -C device
+          test -f device/board.toml
 
       - uses: actions/setup-python@v5
         with:
