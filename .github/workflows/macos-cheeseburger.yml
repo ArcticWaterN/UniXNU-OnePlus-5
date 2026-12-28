@@ -65,7 +65,7 @@ env:
 
 jobs:
   build:
-    runs-on: macos-26-intel
+    runs-on: macos-15
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
@@ -136,7 +136,7 @@ jobs:
           # along so fdtput/fdtget never need Homebrew's libyaml source build.
           for attempt in 1 2 3 4 5; do
             if curl -fL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 \
-                https://micro.mamba.pm/api/micromamba/osx-64/latest \
+                https://micro.mamba.pm/api/micromamba/osx-arm64/latest \
                 -o "$RUNNER_TEMP/micromamba.tar.bz2" && \
                tar -tjf "$RUNNER_TEMP/micromamba.tar.bz2" >/dev/null 2>&1; then
               break
@@ -362,9 +362,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: out/cheeseburger/tree
-          key: xnu-tree-v1-${{ runner.os }}-${{ inputs.device_ref }}-${{ inputs.preboot_layout }}-${{ inputs.build_ufs }}-${{ inputs.log_probe }}-${{ hashFiles('patches/xnu/**', 'feeds.toml', 'device/unixnu.lock', 'device/feeds.toml') }}
+          key: xnu-tree-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.device_ref }}-${{ inputs.preboot_layout }}-${{ inputs.build_ufs }}-${{ inputs.log_probe }}-${{ hashFiles('patches/xnu/**', 'feeds.toml', 'device/unixnu.lock', 'device/feeds.toml') }}
           restore-keys: |
-            xnu-tree-v1-${{ runner.os }}-${{ inputs.device_ref }}-
+            xnu-tree-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.device_ref }}-
 
       - name: Reset cached XNU worktree
         if: steps.xnu-tree.outputs.cache-hit != 'true'
@@ -1742,7 +1742,7 @@ jobs:
             build/m2v-target
             build/native-metal-bridge
             build/turnip-smoke
-          key: gfx-build-v1-${{ runner.os }}-${{ hashFiles('scripts/data/adreno-compiler-inputs.json', 'scripts/data/gpu-metal-vulkan-inputs.json', 'patches/mesa/*.patch') }}
+          key: gfx-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/data/adreno-compiler-inputs.json', 'scripts/data/gpu-metal-vulkan-inputs.json', 'patches/mesa/*.patch') }}
 
       - name: Install graphics userspace build tools
         run: |
@@ -1750,7 +1750,7 @@ jobs:
           if [ ! -x "$RUNNER_TEMP/bin/micromamba" ]; then
             for attempt in 1 2 3 4 5; do
               if curl -fL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 \
-                  https://micro.mamba.pm/api/micromamba/osx-64/latest \
+                  https://micro.mamba.pm/api/micromamba/osx-arm64/latest \
                   -o "$RUNNER_TEMP/micromamba.tar.bz2" && \
                  tar -tjf "$RUNNER_TEMP/micromamba.tar.bz2" >/dev/null 2>&1; then
                 break
@@ -1896,7 +1896,7 @@ jobs:
             build/m2v-target
             build/native-metal-bridge
             build/turnip-smoke
-          key: gfx-build-v1-${{ runner.os }}-${{ hashFiles('scripts/data/adreno-compiler-inputs.json', 'scripts/data/gpu-metal-vulkan-inputs.json', 'patches/mesa/*.patch') }}
+          key: gfx-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/data/adreno-compiler-inputs.json', 'scripts/data/gpu-metal-vulkan-inputs.json', 'patches/mesa/*.patch') }}
 
       - name: Debug XNU patch source
         if: always()
