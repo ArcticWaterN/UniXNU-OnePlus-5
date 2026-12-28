@@ -606,6 +606,148 @@ jobs:
               raise SystemExit('H158 probe patch: method17 handler missing')
           PY
 
+          # H159: serialize C3 submissions, accept monotonic fences, and print the
+          # first user-submitted IB dwords/fence evidence to locate the selftest timeout.
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def patch_c3(path):
+              s = path.read_text()
+              applied = []
+              old_sig = 'extern "C" int native_a540_submit_bo(unsigned slot, unsigned words, uint64_t *fence) {'
+              new_sig = '''extern "C" int native_a540_submit_bo(unsigned slot, unsigned words, uint64_t *fence) {
+              static IOLock *submitLock;
+              if (!submitLock) submitLock = IOLockAlloc();
+              if (!submitLock) return -3;'''
+              if 'submitLock' not in s:
+                  if old_sig not in s: raise SystemExit('submit_bo signature missing')
+                  s = s.replace(old_sig, new_sig, 1); applied.append('submit-lock-head')
+              old_body = '''    if (!gC3 || !gA540EngineUp || slot >= kBoSlots || !fence || !words || words > kBoPage / 4)
+                  return -1;
+              Ctx &c = *gC3;'''
+              new_body = '''    if (!gC3 || !gA540EngineUp || slot >= kBoSlots || !fence || !words || words > kBoPage / 4)
+                  return -1;
+              IOLockLock(submitLock);
+              Ctx &c = *gC3;'''
+              if old_body in s:
+                  s = s.replace(old_body, new_body, 1); applied.append('submit-lock-body')
+              old_submit_iova = 'extern "C" int native_a540_submit_iova(uint64_t iova, unsigned words, uint64_t *fence) {'
+              new_submit_iova = '''extern "C" int native_a540_submit_iova(uint64_t iova, unsigned words, uint64_t *fence) {
+              static IOLock *submitLock;
+              if (!submitLock) submitLock = IOLockAlloc();
+              if (!submitLock) return -3;'''
+              if 'native_a540_submit_iova' in s and new_submit_iova not in s:
+                  s = s.replace(old_submit_iova, new_submit_iova, 1); applied.append('iova-lock-head')
+              old_iova_body = '''    if (!gC3 || !gA540EngineUp || !fence || !words || words > kBigIbBytes / 4)
+                  return -1;
+              Ctx &c = *gC3;'''
+              new_iova_body = '''    if (!gC3 || !gA540EngineUp || !fence || !words || words > kBigIbBytes / 4)
+                  return -1;
+              IOLockLock(submitLock);
+              Ctx &c = *gC3;'''
+              if old_iova_body in s:
+                  s = s.replace(old_iova_body, new_iova_body, 1); applied.append('iova-lock-body')
+              old_clean = '''    cleanDcache(c.bo[slot].cpu, kBoPage);
+              uint32_t *ring = reinterpret_cast<uint32_t *>(c.ring.cpu);'''
+              new_clean = '''    cleanDcache(c.bo[slot].cpu, kBoPage);
+              {
+                  static unsigned dbg;
+                  if (dbg < 16) {
+                      ++dbg;
+                      const uint32_t *ibw = reinterpret_cast<const uint32_t *>(c.bo[slot].cpu);
+                      IOLog("NATIVE_GPU_SUBMIT: n=%u slot=%u words=%u ib=%08x %08x %08x %08x rptr=%u wptr=%u\\n",
+                            dbg, slot, words, ibw[0], ibw[1], ibw[2], ibw[3], rd(CP_RB_RPTR), rd(CP_RB_WPTR));
+                  }
+              }
+              uint32_t *ring = reinterpret_cast<uint32_t *>(c.ring.cpu);'''
+              if old_clean in s:
+                  s = s.replace(old_clean, new_clean, 1); applied.append('submit-log')
+              old_done = '''    spinMs(20);
+              if (!done)
+                  return -2;
+              *fence = f;
+              return 0;
+          }'''
+              new_done = '''    spinMs(20);
+              {
+                  static unsigned dbg2;
+                  if (dbg2 < 16) {
+                      ++dbg2;
+                      invalidateDcache(c.rptr.cpu, kRptrBytes);
+                      const uint32_t *rp = reinterpret_cast<const uint32_t *>(c.rptr.cpu);
+                      IOLog("NATIVE_GPU_SUBMIT_DONE: n=%u slot=%u done=%d f=%llu rptr=%u wptr=%u rp=%08x,%08x cpint=%08x rbbm=%08x\\n",
+                            dbg2, slot, done ? 1 : 0, (unsigned long long)f, rd(CP_RB_RPTR), rd(CP_RB_WPTR),
+                            rp[0], rp[1], rd(CP_INT_STATUS), rd(RBBM_STATUS_REG));
+                  }
+              }
+              if (!done) { IOLockUnlock(submitLock); return -2; }
+              *fence = f;
+              IOLockUnlock(submitLock);
+              return 0;
+          }'''
+              if old_done in s and 'NATIVE_GPU_SUBMIT_DONE' not in s:
+                  s = s.replace(old_done, new_done, 1); applied.append('submit-done-log')
+              old_iova_done = '''    spinMs(20);
+              if (!done)
+                  return -2;
+              *fence = f;
+              return 0;
+          }
+
+          extern "C" int native_a540_wait_fence'''
+              new_iova_done = '''    spinMs(20);
+              if (!done) { IOLockUnlock(submitLock); return -2; }
+              *fence = f;
+              IOLockUnlock(submitLock);
+              return 0;
+          }
+
+          extern "C" int native_a540_wait_fence'''
+              if old_iova_done in s:
+                  s = s.replace(old_iova_done, new_iova_done, 1); applied.append('iova-unlock')
+              old_wait = '        if (s[0] == (uint32_t)fence && s[1] == 0u)'
+              new_wait = '        if (s[0] >= (uint32_t)fence)'
+              if old_wait in s:
+                  s = s.replace(old_wait, new_wait, 1); applied.append('wait-monotonic')
+              old_wait_fail = '''        spinMs(1);
+              }
+              return -1;
+          }
+
+          extern "C" uint64_t native_a540_gpu_fence'''
+              new_wait_fail = '''        spinMs(1);
+              }
+              {
+                  static unsigned failDbg;
+                  if (failDbg < 16) {
+                      ++failDbg;
+                      invalidateDcache(c.rptr.cpu, kRptrBytes);
+                      const uint32_t *s = reinterpret_cast<const uint32_t *>(c.rptr.cpu);
+                      IOLog("NATIVE_GPU_WAIT_FAIL: n=%u fence=%llu got=%08x,%08x cpint=%08x rbbm=%08x\\n",
+                            failDbg, (unsigned long long)fence, s[0], s[1], rd(CP_INT_STATUS), rd(RBBM_STATUS_REG));
+                  }
+              }
+              return -1;
+          }
+
+          extern "C" uint64_t native_a540_gpu_fence'''
+              if old_wait_fail in s:
+                  s = s.replace(old_wait_fail, new_wait_fail, 1); applied.append('wait-fail-log')
+              if applied:
+                  path.write_text(s)
+              return applied
+
+          done = []
+          for name in ('out/cheeseburger/tree/drivers/NativeMobileDisplay/NativeA540C3.cpp',
+                       'device/drivers/NativeMobileDisplay/NativeA540C3.cpp'):
+              p = Path(name)
+              if p.is_file():
+                  done.append(name + ':' + '+'.join(patch_c3(p) or ['none']))
+          print('H159 C3 patch:', '; '.join(done))
+          if not any('submit-done-log' in x for x in done):
+              raise SystemExit('H159 C3 patch: target missing')
+          PY
+
           # H152: GPU 2D-blit present into the firmware GOP (same address,
           # widened 64-byte aligned stride) then MDP stride latch; the CPU
           # copy remains the fallback. Any failure falls back automatically.
