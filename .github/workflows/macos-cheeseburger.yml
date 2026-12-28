@@ -1493,11 +1493,14 @@ jobs:
           ''')
           sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
           exe = BUNDLE / 'A540P1'
+          pm4 = OUT / 'AdrenoPM4.o'
+          subprocess.run(['xcrun', 'clang', '-target', 'arm64-apple-ios17.0', '-isysroot', sdk,
+                          '-Os', '-std=c11', '-c', str(ROOT / 'kits/AdrenoPM4/AdrenoPM4.c'), '-o', str(pm4)], check=True)
           subprocess.run(['xcrun', 'clang++', '-target', 'arm64-apple-ios17.0', '-isysroot', sdk,
                           '-Os', '-Wall', '-Wextra', '-fstack-protector-strong', '-std=c++17', '-fobjc-arc', '-bundle',
                           '-framework', 'Foundation', '-framework', 'IOKit', '-framework', 'Metal',
                           '-I', str(SRC), '-I', str(ROOT / 'kits/AdrenoPM4'),
-                          str(SRC / 'A540P1Plugin.mm'), '-o', str(exe)], check=True)
+                          str(SRC / 'A540P1Plugin.mm'), str(pm4), '-o', str(exe)], check=True)
           subprocess.run(['strip', '-x', str(exe)], check=True)
           (BUNDLE / 'Info.plist').write_bytes(plistlib.dumps(dict(
               CFBundleIdentifier='org.blu-sharky.A540P1', CFBundleExecutable='A540P1',
