@@ -1879,6 +1879,8 @@ jobs:
           printf 'import sys\nsys.exit(1)\n' > scripts/gen-turnip-replay.py
           python3 scripts/build-adreno-metal-plugin.py
           cat build/adreno-metal-plugin/trust.json
+          # Test mode only needs the plugin bundle; skip the probe daemon jobs.
+          rm -f build/adreno-metal-plugin/adrenoprobed build/adreno-metal-plugin/*.plist
           python3 scripts/pack-adreno-addon.py build/native-adreno-addon.bin
           ls -l build/native-adreno-addon.bin build/adreno-metal-plugin/NativeAdrenoMetal.bundle
 
