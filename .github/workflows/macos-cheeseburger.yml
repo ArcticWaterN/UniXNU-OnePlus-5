@@ -1510,7 +1510,7 @@ jobs:
           subprocess.run(['xcrun', 'clang++', '-target', 'arm64-apple-ios17.0', '-isysroot', sdk,
                           '-Os', '-Wall', '-Wextra', '-fstack-protector-strong', '-std=c++17', '-fobjc-arc', '-bundle',
                           '-framework', 'Foundation', '-framework', 'IOKit', '-framework', 'Metal',
-                          '-I', str(SRC), '-I', str(ROOT / 'kits/AdrenoPM4'),
+                          '-I', str(SRC), '-I', str(ROOT / 'drivers/NativeAdreno'), '-I', str(ROOT / 'kits/AdrenoPM4'),
                           str(SRC / 'A540P1Plugin.mm'), str(pm4), '-o', str(exe)], check=True)
           subprocess.run(['strip', '-x', str(exe)], check=True)
           (BUNDLE / 'Info.plist').write_bytes(plistlib.dumps(dict(
