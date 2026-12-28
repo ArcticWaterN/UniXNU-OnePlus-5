@@ -1414,6 +1414,33 @@ jobs:
         run: |
           test -f scripts/build-a540-trace-plugin.py
           test -f drivers/NativeMetal/A540TracePlugin.mm
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('drivers/NativeMetal/A540TracePlugin.mm')
+          s = p.read_text()
+          old = """static uint32_t pm4_type7(uint32_t opcode, uint32_t count)
+          {
+              return (3u << 30) | ((opcode & 0x7fu) << 16) | (count & 0x3fffu);
+          }"""
+          new = """static uint32_t pm4_parity(uint32_t value)
+          {
+              value ^= value >> 16; value ^= value >> 8; value ^= value >> 4;
+              value ^= value >> 2; value ^= value >> 1;
+              return (~value) & 1u;
+          }
+          
+          static uint32_t pm4_type7(uint32_t opcode, uint32_t count)
+          {
+              return 0x70000000u | (count & 0x3fffu) | (pm4_parity(count) << 15) |
+                     ((opcode & 0x7fu) << 16) | (pm4_parity(opcode & 0x7fu) << 23);
+          }"""
+          if old in s:
+              s = s.replace(old, new, 1)
+              p.write_text(s)
+              print('A540Trace PM4 type7 header fixed')
+          elif 'pm4_parity' not in s:
+              raise SystemExit('A540Trace pm4_type7 context missing')
+          PY
           python3 scripts/build-a540-trace-plugin.py build/a540-trace/gpu-addon.bin
           cat build/a540-trace/trust.json
 
