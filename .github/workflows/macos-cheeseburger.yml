@@ -370,6 +370,17 @@ jobs:
         if: steps.xnu-tree.outputs.cache-hit != 'true'
         run: rm -rf out/cheeseburger/tree
 
+      - name: Point cached build recipes at the runner Xcode
+        run: |
+          dev="$(xcode-select -p)"
+          test -d "$dev"
+          if [ -d out/cheeseburger/tree/build ]; then
+            grep -rlI '/Applications/Xcode_16.4.app/Contents/Developer' out/cheeseburger/tree/build 2>/dev/null | while IFS= read -r f; do
+              sed -i '' "s|/Applications/Xcode_16.4.app/Contents/Developer|$dev|g" "$f"
+            done
+          fi
+          grep -rlI '/Applications/Xcode_16.4.app/Contents/Developer' out/cheeseburger/tree/build 2>/dev/null | head -5 || true
+
       - name: Restore UFS owner policies
         if: inputs.build_ufs
         uses: actions/cache@v4
