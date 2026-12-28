@@ -616,6 +616,59 @@ jobs:
           if not any('method17-log' in x for x in patched):
               raise SystemExit('H158 probe patch: method17 handler missing')
           PY
+          # H162: refuse A1 progress-marker opens (type 0x4147xxxx): count them instead of
+          # creating a user client per marker; report freedreno GPUId(540) chip id 0x050400ff
+          # (core 5, major 4, minor 0) and ClientIova so Turnip matches the device.
+          python3 - <<'PY'
+          from pathlib import Path
+          done = []
+          for name in ('out/cheeseburger/tree/drivers/NativeMobileDisplay/NativeA540AcceleratorProbe.cpp',
+                       'device/drivers/NativeMobileDisplay/NativeA540AcceleratorProbe.cpp'):
+              p = Path(name)
+              if not p.is_file():
+                  continue
+              s = p.read_text()
+              applied = []
+              if 'gA540MarkerCount' not in s:
+                  mk = 'IOReturn AGXAccelerator::makeClient(task_t task,void *security,UInt32 type,'
+                  mdecl = 'static volatile uint32_t gA540MarkerCount; static volatile uint32_t gA540MarkerLast;'
+                  refusal = '\n'.join([
+                      '    if ((type & 0xffff0000u) == 0x41470000u) {',
+                      '        /* H162: A1 progress markers are counted and refused, never a user client. */',
+                      '        const uint32_t n = ++gA540MarkerCount;',
+                      '        gA540MarkerLast = type & 0xffffu;',
+                      '        if ((n & (n - 1)) == 0)',
+                      '            IOLog("NATIVE_A540_MARK: count=%u last=0x%x comm=%s\\n", n, gA540MarkerLast, accelRequester());',
+                      '        return kIOReturnNotPermitted;',
+                      '    }',
+                  ])
+                  if mk not in s:
+                      raise SystemExit('H162 makeClient anchor missing in ' + name)
+                  if mdecl not in s:
+                      s = s.replace(mk, mdecl + '\n' + mk, 1)
+                      applied.append('marker-vars')
+                  # insert the refusal right after the opening brace of the makeClient body
+                  at = s.index(mk)
+                  # signature continues on the next line up to 'client) {'
+                  body = s.index('client) {', at)
+                  brace = body + len('client) {')
+                  s = s[:brace] + '\n' + refusal + s[brace:]
+                  applied.append('marker-refuse')
+              old_chip = '            info.chip_id = 0x05040000;   /* Adreno 540 family (a5xx) */'
+              new_chip = '\n'.join([
+                  '            info.chip_id = 0x050400ff;   /* freedreno GPUId(540): core 5, major 4, minor 0 */',
+                  '            info.flags = 1;              /* NativeAdrenoDeviceClientIova */',
+              ])
+              if old_chip in s and '0x050400ff' not in s:
+                  s = s.replace(old_chip, new_chip, 1)
+                  applied.append('chip-id')
+              if applied:
+                  p.write_text(s)
+              done.append(name + ':' + ('+'.join(applied) if applied else 'none'))
+          print('H162 probe patch:', '; '.join(done))
+          if not any('chip-id' in x for x in done):
+              raise SystemExit('H162 probe patch: targets missing')
+          PY
 
           # H159: serialize C3 submissions, accept monotonic fences, and print the
           # first user-submitted IB dwords/fence evidence to locate the selftest timeout.
@@ -1539,6 +1592,144 @@ jobs:
           (OUT / 'gpu-addon.bin').write_bytes(b'NGPUADD2' + struct.pack('<IIQ', len(files), 0, 24 + len(blob)) + blob)
           print('PASS A540P1', cdhash, (OUT / 'gpu-addon.bin').stat().st_size)
           PY
+
+      - name: Install graphics userspace build tools
+        run: |
+          set -eo pipefail
+          if [ ! -x "$RUNNER_TEMP/bin/micromamba" ]; then
+            for attempt in 1 2 3 4 5; do
+              if curl -fL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 \
+                  https://micro.mamba.pm/api/micromamba/osx-64/latest \
+                  -o "$RUNNER_TEMP/micromamba.tar.bz2" && \
+                 tar -tjf "$RUNNER_TEMP/micromamba.tar.bz2" >/dev/null 2>&1; then
+                break
+              fi
+              sleep 15
+            done
+            tar -xjf "$RUNNER_TEMP/micromamba.tar.bz2" -C "$RUNNER_TEMP" bin/micromamba
+          fi
+          export MAMBA_ROOT_PREFIX="$RUNNER_TEMP/mamba-gfx"
+          for attempt in 1 2 3; do
+            if "$RUNNER_TEMP/bin/micromamba" create -y --no-rc -p "$RUNNER_TEMP/gfx" \
+                --override-channels -c conda-forge \
+                bison=3.8.2 flex glslang shaderc spirv-tools "llvm-tools=21.*" pkg-config; then
+              break
+            fi
+            rm -rf "$RUNNER_TEMP/gfx"
+            echo "micromamba gfx env failed (attempt $attempt); retrying..." >&2
+            sleep 15
+          done
+          ls "$RUNNER_TEMP/gfx/bin" | grep -E '^(glslang|glslc|spirv|llvm-as|bison|flex)' || true
+          if [ ! -e "$RUNNER_TEMP/gfx/bin/glslangValidator" ] && [ -x "$RUNNER_TEMP/gfx/bin/glslang" ]; then
+            ln -sf glslang "$RUNNER_TEMP/gfx/bin/glslangValidator"
+          fi
+          for tool in bison flex llvm-as glslangValidator glslc spirv-val; do
+            test -x "$RUNNER_TEMP/gfx/bin/$tool" || { echo "missing $tool in gfx env" >&2; exit 1; }
+          done
+          curl -sSf https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+          for attempt in 1 2 3; do
+            if sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain 1.98.0; then
+              break
+            fi
+            echo "rustup failed (attempt $attempt); retrying..." >&2
+            sleep 15
+          done
+          "$HOME/.cargo/bin/rustup" target add --toolchain 1.98.0 aarch64-apple-ios
+          "$HOME/.cargo/bin/cargo" +1.98.0 --version
+          ls "$HOME/.cargo/bin"
+
+      - name: Build Turnip (Mesa freedreno darwin KMD) for iOS
+        run: |
+          set -eo pipefail
+          export PATH="$RUNNER_TEMP/gfx/bin:$PATH"
+          mkdir -p .cache
+          python3 -m venv .cache/mesa-venv
+          .cache/mesa-venv/bin/pip install --disable-pip-version-check -q -r scripts/requirements-adreno-compiler.txt
+          python3 - <<'PY'
+          import json, shutil, subprocess
+          from pathlib import Path
+          pins = json.loads(Path('scripts/data/adreno-compiler-inputs.json').read_text())
+          mesa = pins['mesa']
+          src = Path('.cache/mesa-work')
+          def head_ok():
+              if not (src / '.git').is_dir():
+                  return False
+              r = subprocess.run(['git', '-C', str(src), 'rev-parse', 'HEAD'], capture_output=True, text=True)
+              return r.returncode == 0 and r.stdout.strip() == mesa['commit']
+          if not head_ok():
+              shutil.rmtree(src, ignore_errors=True)
+              src.mkdir(parents=True)
+              subprocess.run(['git', 'init', '-q', str(src)], check=True)
+              subprocess.run(['git', '-C', str(src), 'config', 'core.autocrlf', 'false'], check=True)
+              subprocess.run(['git', '-C', str(src), 'remote', 'add', 'origin', mesa['mirror']], check=True)
+              last = None
+              for url in (mesa['mirror'], mesa['repository']):
+                  subprocess.run(['git', '-C', str(src), 'remote', 'set-url', 'origin', url], check=True)
+                  try:
+                      subprocess.run(['git', '-C', str(src), 'fetch', '--depth', '1', '--filter=blob:none',
+                                      'origin', mesa['commit']], check=True)
+                      last = None
+                      break
+                  except subprocess.CalledProcessError as exc:
+                      last = exc
+              if last:
+                  raise last
+              subprocess.run(['git', '-C', str(src), 'sparse-checkout', 'init', '--cone'], check=True)
+              subprocess.run(['git', '-C', str(src), 'sparse-checkout', 'set', *mesa['sparse_directories']], check=True)
+              subprocess.run(['git', '-C', str(src), 'checkout', '-q', 'FETCH_HEAD'], check=True)
+          subprocess.run(['git', '-C', str(src), 'checkout', '-q', '--', '.'], check=True)
+          subprocess.run(['git', '-C', str(src), 'clean', '-fdq'], check=True)
+          for patch in pins['patches']:
+              subprocess.run(['git', '-C', str(src), 'apply', str(Path(patch).resolve())], check=True)
+          print('Mesa prepared at', mesa['commit'])
+          PY
+          python3 scripts/build-turnip-darwin.py --target ios
+
+      - name: Build native Metal bridge (metal2vulkan, Rust 1.98)
+        run: |
+          set -eo pipefail
+          export PATH="$HOME/.cargo/bin:$RUNNER_TEMP/gfx/bin:$PATH"
+          python3 - <<'PY'
+          import json, shutil, subprocess
+          from pathlib import Path
+          pin = json.loads(Path('scripts/data/gpu-metal-vulkan-inputs.json').read_text())['translator']['commit']
+          src = Path('.cache/gpu-reference/metal2vulkan')
+          ok = False
+          if (src / '.git').exists():
+              r = subprocess.run(['git', '-C', str(src), 'rev-parse', 'HEAD'], capture_output=True, text=True)
+              ok = r.returncode == 0 and r.stdout.strip() == pin
+          if not ok:
+              shutil.rmtree(src, ignore_errors=True)
+              src.mkdir(parents=True)
+              subprocess.run(['git', 'init', '-q', str(src)], check=True)
+              subprocess.run(['git', '-C', str(src), 'config', 'core.autocrlf', 'false'], check=True)
+              subprocess.run(['git', '-C', str(src), 'remote', 'add', 'origin',
+                              'https://github.com/steelbrain/metal2vulkan'], check=True)
+              subprocess.run(['git', '-C', str(src), 'fetch', '--depth', '1', 'origin', pin], check=True)
+              subprocess.run(['git', '-C', str(src), 'checkout', '-q', 'FETCH_HEAD'], check=True)
+          subprocess.run(['git', '-C', str(src), 'checkout', '-q', '--', '.'], check=True)
+          subprocess.run(['git', '-C', str(src), 'clean', '-fdq'], check=True)
+          print('metal2vulkan prepared at', pin)
+          PY
+          llvm-as --version
+          python3 scripts/build-native-metal-bridge.py --target ios
+          ls -l build/native-metal-bridge/ios/libnative_metal_bridge.a
+
+      - name: Build NativeAdrenoMetal plugin bundle and GPU addon
+        run: |
+          set -eo pipefail
+          export PATH="$HOME/.cargo/bin:$RUNNER_TEMP/gfx/bin:$PATH"
+          # The display kit overlays an older NativeAdrenoABI.h (no method 17); the pinned
+          # NativeAdrenoMetal plugin expects the pinned header from the Adreno740 submodule.
+          git -C drivers/NativeAdreno checkout -- NativeAdrenoABI.h
+          grep -q NativeAdrenoMethodLog drivers/NativeAdreno/NativeAdrenoABI.h
+          # The first-submission replay recorder needs an arm64 host; on this Intel runner skip it
+          # (build-adreno-metal-plugin.py treats the replay header as optional).
+          printf 'import sys\nsys.exit(1)\n' > scripts/gen-turnip-replay.py
+          python3 scripts/build-adreno-metal-plugin.py
+          cat build/adreno-metal-plugin/trust.json
+          python3 scripts/pack-adreno-addon.py build/native-adreno-addon.bin
+          ls -l build/native-adreno-addon.bin build/adreno-metal-plugin/NativeAdrenoMetal.bundle
 
       - name: Debug XNU patch source
         if: always()
