@@ -635,7 +635,8 @@ jobs:
                   refusal = '\n'.join([
                       '    if ((type & 0xffff0000u) == 0x41470000u) {',
                       '        /* H162: A1 progress markers are counted and refused, never a user client. */',
-                      '        const uint32_t n = ++gA540MarkerCount;',
+                      '        const uint32_t n = gA540MarkerCount + 1;',
+                      '        gA540MarkerCount = n;',
                       '        gA540MarkerLast = type & 0xffffu;',
                       '        if ((n & (n - 1)) == 0)',
                       '            IOLog("NATIVE_A540_MARK: count=%u last=0x%x comm=%s\\n", n, gA540MarkerLast, accelRequester());',
@@ -1377,14 +1378,16 @@ jobs:
           NL = '\n'
           BS = chr(92)
           old = NL.join([
-              '        const uint32_t n = ++gA540MarkerCount;',
+              '        const uint32_t n = gA540MarkerCount + 1;',
+              '        gA540MarkerCount = n;',
               '        gA540MarkerLast = type & 0xffffu;',
               '        if ((n & (n - 1)) == 0)',
               '            IOLog("NATIVE_A540_MARK: count=%u last=0x%x comm=%s' + BS + 'n", n, gA540MarkerLast, accelRequester());',
           ])
           new = NL.join([
               '        const uint32_t m = type & 0xffffu;',
-              '        const uint32_t n = ++gA540MarkerCount;',
+              '        const uint32_t n = gA540MarkerCount + 1;',
+              '        gA540MarkerCount = n;',
               '        gA540MarkerLast = m;',
               '        static char line[64];',
               '        static unsigned len;',
