@@ -1,0 +1,25 @@
+name: runner probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        label:
+          - macos-15
+          - macos-14
+          - macos-26
+          - macos-15-intel
+          - macos-26-intel
+    runs-on: ${{ matrix.label }}
+    timeout-minutes: 20
+    steps:
+      - name: report
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          xcode-select -p
