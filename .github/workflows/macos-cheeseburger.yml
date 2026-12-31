@@ -359,7 +359,7 @@ jobs:
 
       - name: Restore XNU tree cache
         id: xnu-tree
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: out/cheeseburger/tree
           key: xnu-tree-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.device_ref }}-${{ inputs.preboot_layout }}-${{ inputs.build_ufs }}-${{ inputs.log_probe }}-${{ hashFiles('patches/xnu/**', 'feeds.toml', 'device/unixnu.lock', 'device/feeds.toml') }}
@@ -1616,6 +1616,14 @@ jobs:
           grep -q '"build-sheng-pmgr.py"' device/board.toml
           XNU_NATIVE_LEGACY_DISPLAY=1 XNU_SKIP_PATCH_LOOP=1 ./unixnu build kernel "${args[@]}" -D "$UNIXNU_DEVICE"
           
+      - name: Save XNU tree cache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: out/cheeseburger/tree
+          key: xnu-tree-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.device_ref }}-${{ inputs.preboot_layout }}-${{ inputs.build_ufs }}-${{ inputs.log_probe }}-${{ hashFiles('patches/xnu/**', 'feeds.toml', 'device/unixnu.lock', 'device/feeds.toml') }}
+
       - name: Build A540Trace Metal plugin addon
         run: |
           test -f scripts/build-a540-trace-plugin.py
